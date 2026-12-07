@@ -1,0 +1,271 @@
+package hv
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+
+	"github.com/digitalocean/go-libvirt"
+
+	"github.com/virtdock/virtdock/internal/transport"
+)
+
+type libvirtDriver struct {
+	l *libvirt.Libvirt
+	// go-libvirt is safe for concurrent use, but serialising calls keeps the
+	// load on remote daemons predictable.
+	mu sync.Mutex
+}
+
+type dialer struct {
+	ctx context.Context
+	t   transport.Transport
+}
+
+func (d dialer) Dial() (net.Conn, error) { return d.t.DialLibvirt(d.ctx) }
+
+func connectLibvirt(ctx context.Context, t transport.Transport) (Driver, error) {
+	l := libvirt.NewWithDialer(dialer{ctx: context.WithoutCancel(ctx), t: t})
+	errc := make(chan error, 1)
+	go func() { errc <- l.ConnectToURI(libvirt.QEMUSystem) }()
+	select {
+	case err := <-errc:
+		if err != nil {
+			return nil, fmt.Errorf("libvirt connect: %w", err)
+		}
+	case <-ctx.Done():
+		go func() {
+			if <-errc == nil {
+				l.Disconnect()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+	return &libvirtDriver{l: l}, nil
+}
+
+func (d *libvirtDriver) Disconnected() <-chan struct{} { return d.l.Disconnected() }
+func (d *libvirtDriver) Close() error                  { return d.l.Disconnect() }
+
+func versionString(v uint64) string {
+	return fmt.Sprintf("%d.%d.%d", v/1000000, (v/1000)%1000, v%1000)
+}
+
+func (d *libvirtDriver) Info(context.Context) (HostInfo, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var hi HostInfo
+	model, mem, cpus, mhz, _, sockets, cores, threads, err := d.l.NodeGetInfo()
+	if err != nil {
+		return hi, err
+	}
+	b := make([]byte, 0, len(model))
+	for _, c := range model {
+		if c == 0 {
+			break
+		}
+		b = append(b, byte(c)) // #nosec G115 -- reinterprets a C char, wrapping is intended
+	}
+	hi.Model = string(bytes.TrimSpace(b))
+	hi.MemoryBytes = mem * 1024
+	hi.CPUs, hi.MHz = int(cpus), int(mhz)
+	hi.Sockets, hi.Cores, hi.Threads = int(sockets), int(cores), int(threads)
+	if hi.Hostname, err = d.l.ConnectGetHostname(); err != nil {
+		return hi, err
+	}
+	if hi.Hypervisor, err = d.l.ConnectGetType(); err != nil {
+		return hi, err
+	}
+	if v, err := d.l.ConnectGetVersion(); err == nil {
+		hi.HypervisorVersion = versionString(v)
+	}
+	if v, err := d.l.ConnectGetLibVersion(); err == nil {
+		hi.LibvirtVersion = versionString(v)
+	}
+	return hi, nil
+}
+
+func (d *libvirtDriver) Sample(context.Context) (HostSample, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var s HostSample
+	// First call with nparams=0 to learn the number of parameters.
+	_, n, err := d.l.NodeGetCPUStats(-1, 0, 0)
+	if err != nil {
+		return s, err
+	}
+	cpu, _, err := d.l.NodeGetCPUStats(-1, n, 0)
+	if err != nil {
+		return s, err
+	}
+	for _, p := range cpu {
+		switch p.Field {
+		case "user":
+			s.CPUUser = p.Value
+		case "kernel":
+			s.CPUKernel = p.Value
+		case "idle":
+			s.CPUIdle = p.Value
+		case "iowait":
+			s.CPUIOWait = p.Value
+		}
+	}
+	_, n, err = d.l.NodeGetMemoryStats(0, -1, 0)
+	if err != nil {
+		return s, err
+	}
+	mem, _, err := d.l.NodeGetMemoryStats(n, -1, 0)
+	if err != nil {
+		return s, err
+	}
+	for _, p := range mem {
+		v := p.Value * 1024 // KiB
+		switch p.Field {
+		case "total":
+			s.MemTotal = v
+		case "free":
+			s.MemFree = v
+		case "buffers":
+			s.MemBuffers = v
+		case "cached":
+			s.MemCached = v
+		}
+	}
+	return s, nil
+}
+
+func uuidString(u libvirt.UUID) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+func (d *libvirtDriver) Domains(context.Context) ([]Domain, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	doms, _, err := d.l.ConnectListAllDomains(1, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Domain, 0, len(doms))
+	for _, dom := range doms {
+		state, maxMem, mem, vcpus, cpuTime, err := d.l.DomainGetInfo(dom)
+		if err != nil {
+			continue // domain may have vanished between list and info
+		}
+		x := Domain{
+			Name: dom.Name, UUID: uuidString(dom.UUID), ID: int(dom.ID),
+			State: stateName(int(state)), VCPUs: int(vcpus),
+			MemoryBytes: mem * 1024, MaxMemoryBytes: maxMem * 1024, CPUTime: cpuTime,
+		}
+		if p, err := d.l.DomainIsPersistent(dom); err == nil {
+			x.Persistent = p == 1
+		}
+		if a, err := d.l.DomainGetAutostart(dom); err == nil {
+			x.Autostart = a == 1
+		}
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+func (d *libvirtDriver) DomainAction(_ context.Context, name, action string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	dom, err := d.l.DomainLookupByName(name)
+	if err != nil {
+		return err
+	}
+	switch action {
+	case "start":
+		return d.l.DomainCreate(dom)
+	case "shutdown":
+		return d.l.DomainShutdown(dom)
+	case "reboot":
+		return d.l.DomainReboot(dom, libvirt.DomainRebootDefault)
+	case "forceoff":
+		return d.l.DomainDestroy(dom)
+	case "suspend":
+		return d.l.DomainSuspend(dom)
+	case "resume":
+		return d.l.DomainResume(dom)
+	}
+	return fmt.Errorf("unknown action %q", action)
+}
+
+// Migrate performs a peer-to-peer migration: the source libvirtd connects to
+// opts.DestURI itself, so the source host must be able to reach (and
+// authenticate to) the destination host.
+func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOptions) error {
+	d.mu.Lock()
+	dom, err := d.l.DomainLookupByName(name)
+	d.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	state, _, err := d.l.DomainGetState(dom, 0)
+	d.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	active := libvirt.DomainState(state) != libvirt.DomainShutoff && libvirt.DomainState(state) != libvirt.DomainCrashed
+	flags := libvirt.MigratePeer2peer
+	switch {
+	case !active:
+		// An inactive domain is moved by copying its definition only, which
+		// libvirt calls offline migration; it must be persistent on the target.
+		if opts.CopyStorage != "" {
+			return errors.New("storage can only be copied while the VM is running; start it or use shared storage")
+		}
+		flags |= libvirt.MigrateOffline | libvirt.MigratePersistDest
+	case opts.Live:
+		flags |= libvirt.MigrateLive
+	}
+	if opts.Persistent {
+		flags |= libvirt.MigratePersistDest
+	}
+	switch opts.CopyStorage {
+	case "all":
+		flags |= libvirt.MigrateNonSharedDisk
+	case "inc":
+		flags |= libvirt.MigrateNonSharedInc
+	}
+	if opts.UndefineSource {
+		flags |= libvirt.MigrateUndefineSource
+	}
+	// Not holding d.mu: migrations can take minutes.
+	_, err = d.l.DomainMigratePerform3Params(dom, libvirt.OptString{opts.DestURI}, nil, nil, flags)
+	return err
+}
+
+func (d *libvirtDriver) Events(ctx context.Context) (<-chan Event, error) {
+	in, err := d.l.LifecycleEvents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan Event)
+	go func() {
+		defer close(out)
+		// Drain so go-libvirt's forwarding goroutine never blocks on exit.
+		defer func() {
+			go func() {
+				for range in {
+				}
+			}()
+		}()
+		for ev := range in {
+			name, ok := eventNames[int(ev.Event)]
+			if !ok {
+				name = fmt.Sprintf("event-%d", ev.Event)
+			}
+			select {
+			case out <- Event{Domain: ev.Dom.Name, Type: name}:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}

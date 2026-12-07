@@ -1,0 +1,12 @@
+/virtdock
+/bin/
+/dist/
+*.tgz
+/virtdock.yaml
+/config.yaml
+.data/
+.DS_Store
+coverage.out
+coverage.html
+/deploy/compose/ssh/*
+!/deploy/compose/ssh/README.md

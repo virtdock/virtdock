@@ -1,0 +1,147 @@
+# virtdock configuration. Copy to virtdock.yaml (or pass --config / $VIRTDOCK_CONFIG).
+# ${ENV_VARS} are expanded, which is handy for secrets.
+
+# Where the web UI listens. Keep it on loopback unless authentication is set up.
+listen: 127.0.0.1:8080
+
+# HTTPS. Password sign-in (PAM) is refused over plain HTTP except from
+# loopback, and OAuth session cookies should not travel unencrypted either:
+# serve HTTPS here, or put virtdock behind a reverse proxy that does.
+# tls:
+#   certFile: /etc/virtdock/tls/cert.pem   # reloaded when the file changes
+#   keyFile: /etc/virtdock/tls/key.pem
+#   # or: a self-signed certificate in <dataDir>/tls (its SHA-256 is logged)
+#   selfSigned: true
+#   hosts: [virtdock.lan]                  # extra names for it
+
+# Behind a reverse proxy (nginx, Caddy, Traefik, a Kubernetes gateway), trust
+# its X-Forwarded-Proto / -Host / -For headers. Only enable this when clients
+# cannot reach virtdock without going through the proxy.
+# trustProxy: true
+
+# State: nodes added from the UI, the session key, TOFU known_hosts.
+dataDir: ~/.local/share/virtdock
+
+# External URL (used to build OAuth callback URLs). Derived from the request if empty.
+# baseURL: https://virtdock.example.com
+
+pollInterval: 5s     # metric sampling interval
+historySize: 720     # samples kept per node (720 x 5s = 1 hour)
+
+nodes:
+  # Uses ~/.ssh/config: an alias works, including HostName/User/Port/IdentityFile/ProxyJump.
+  # The SSH user must be allowed to use libvirt (member of the `libvirt` group, or root).
+  - name: home-server
+    uri: ssh://my-ssh-alias
+    # description: Rack server in the basement
+    # labels: { site: home }
+    # migrationURI: qemu+ssh://root@10.0.0.10/system   # how *other* hosts reach this one
+
+  # - name: hv2
+  #   uri: ssh://admin@192.168.1.20:22
+  #   identityFile: ~/.ssh/id_ed25519
+  #   socket: /var/run/libvirt/virtqemud-sock      # override the remote libvirt socket
+
+  # When virtdock runs on the libvirt host itself:
+  # - name: this-host
+  #   uri: local
+
+  # Plain libvirtd TCP (no exec: no logs/terminal/power):
+  # - name: lab
+  #   uri: tcp://10.0.0.5:16509
+
+  # Demo nodes with simulated data:
+  # - { name: demo-a, uri: mock://demo-a }
+  # - { name: demo-b, uri: mock://demo-b }
+
+ssh:
+  useSSHConfig: true        # read ~/.ssh/config
+  useAgent: true            # use $SSH_AUTH_SOCK
+  # identityFiles: [~/.ssh/virtdock_ed25519]
+  # knownHostsFiles: [~/.ssh/known_hosts]
+  acceptNewHostKeys: false  # trust-on-first-use; records keys in <dataDir>/known_hosts
+  insecureIgnoreHostKey: false
+
+auth:
+  local:
+    # auto     – PAM if built with `-tags pam`, otherwise none
+    # pam      – log in with the host's local accounts
+    # none     – no login; everyone is the OS user running virtdock (loopback only!)
+    #            Requests must name an IP address, localhost, this host's name or
+    #            the baseURL / tls.hosts names (protects against DNS rebinding).
+    # disabled – only OAuth providers below
+    mode: auto
+    pamService: virtdock      # /etc/pam.d/virtdock (the packages install it)
+    # allowInsecure: true   # permit mode "none" on non-loopback (e.g. behind an auth proxy)
+    # Who may sign in with a host account at all (empty: every account with a
+    # password may ask for access, and waits for approval).
+    # allowedUsers: [alice]
+    # allowedGroups: [wheel]
+    # Role rules, as for providers below.
+    # adminUsers: [alice]
+    # adminGroups: [wheel]
+    # defaultRole: pending
+  sessionTTL: 12h
+  # sessionSecret: ${VIRTDOCK_SESSION_SECRET}   # generated into dataDir if empty
+
+  # Roles. Everyone who signs in gets one:
+  #   pending  – signed in, waits for an admin; sees nothing
+  #   viewer   – sees nodes, VMs, metrics and logs
+  #   operator – also starts, stops, creates, changes and migrates VMs, and
+  #              uses VM consoles, with disks from the storage pools
+  #   admin    – also nodes, host power, terminals, firewall, networks,
+  #              storage pools, raw XML, host paths and devices, and users
+  # Admins change roles in Settings -> Users. adminUsers / adminGroups (per
+  # provider, or under local) make someone admin from the config instead.
+  #
+  # While there is no admin, virtdock logs a one-time setup token
+  # ("setupToken=..."); the first person to sign in enters it to become admin.
+  # Set it yourself to make it predictable, e.g. from a secret:
+  # setupToken: ${VIRTDOCK_SETUP_TOKEN}
+
+  providers: []
+  # Each provider needs at least one allow rule (or allowAll: true).
+  # allowedUsers / adminUsers match a GitHub login, or an email address the
+  # provider has verified. For OIDC/Google they match a verified email or the
+  # subject ("sub" claim), never preferred_username, which users can often
+  # change themselves. An OIDC email only counts with email_verified: true.
+  # The id must be unique, lowercase letters, digits and dashes.
+  #
+  # - id: github
+  #   type: github
+  #   name: GitHub
+  #   clientID: ${GITHUB_CLIENT_ID}
+  #   clientSecret: ${GITHUB_CLIENT_SECRET}
+  #   allowedUsers: [my-github-login]
+  #   # allowedGroups: [my-org]          # GitHub organisations
+  #   adminUsers: [my-github-login]      # admin from the start, no setup token
+  #   # defaultRole: pending             # or viewer / operator for the others
+  #
+  # - id: google
+  #   type: google
+  #   name: Google
+  #   clientID: ${GOOGLE_CLIENT_ID}
+  #   clientSecret: ${GOOGLE_CLIENT_SECRET}
+  #   allowedUsers: [me@gmail.com]
+  #   # allowedDomains: [example.com]
+  #
+  # - id: facebook
+  #   type: facebook
+  #   name: Facebook
+  #   clientID: ${FB_CLIENT_ID}
+  #   clientSecret: ${FB_CLIENT_SECRET}
+  #   allowedUsers: [me@example.com]
+  #
+  # - id: keycloak                       # any OIDC provider: Keycloak, Dex, Authentik, Entra ID, ...
+  #   type: oidc
+  #   name: Keycloak
+  #   issuer: https://keycloak.example.com/realms/homelab
+  #   clientID: virtdock
+  #   clientSecret: ${KEYCLOAK_CLIENT_SECRET}
+  #   allowedGroups: [virtdock-users, virtdock-admins]
+  #   adminGroups: [virtdock-admins]
+  #   defaultRole: viewer                # the group check already vetted them
+  #   # groupsClaim: groups
+  #
+  # OAuth callback URL to register with the provider:
+  #   <baseURL>/api/auth/oauth/<id>/callback

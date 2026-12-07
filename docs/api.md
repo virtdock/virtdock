@@ -1,0 +1,63 @@
+# HTTP API and extending virtdock
+
+The web UI uses only this API. Requests that change state must send the header
+`X-Requested-With: virtdock` (CSRF protection), and every route except `/api/healthz` and the
+sign-in routes needs a session.
+
+Each route needs a role (see [Who can do what](../README.md#who-can-do-what)): reads need
+**viewer**, changes need **operator**, and routes that reach the host itself need **admin**.
+The full list is in [internal/api/policy.go](../internal/api/policy.go). A missing role is
+`403 {"error": "this needs the admin role"}`; pending users get 403 everywhere except
+`/api/auth/me` and `/api/auth/claim`.
+
+## Endpoints (selection)
+
+| Method | Path                                          |                                   |
+| ------ | --------------------------------------------- | --------------------------------- |
+| GET    | `/api/healthz`                                | liveness, no sign-in needed       |
+| GET    | `/api/nodes`, `/api/nodes/{id}`               | node summaries                    |
+| GET    | `/api/nodes/{id}/metrics?since=`              | metric history                    |
+| GET    | `/api/nodes/{id}/domains`                     | VMs                               |
+| GET    | `/api/nodes/{id}/create-options`              | host capabilities, pools, networks, ISOs |
+| POST   | `/api/nodes/{id}/domains[?dryRun=true]`       | create a VM (dry run returns the XML) |
+| GET, PATCH, DELETE | `/api/nodes/{id}/domains/{vm}[?storage=true]` | VM detail / change settings / delete |
+| GET, PUT | `/api/nodes/{id}/domains/{vm}/xml`          | raw domain XML                    |
+| GET    | `/api/nodes/{id}/domains/{vm}/metrics?since=` | VM metric history                 |
+| POST, DELETE | `…/{vm}/disks[/{target}]`, `…/interfaces[/{mac}]`, `…/filesystems[/{tag}]`, `…/hostdevs[/{dev}]` | devices |
+| PUT    | `…/{vm}/disks/{target}/media`, `…/{vm}/interfaces/{mac}/link` | CD/DVD media, link state |
+| GET, POST, DELETE | `…/{vm}/snapshots[/{snap}]`, POST `…/snapshots/{snap}/revert` | snapshots |
+| WS     | `…/{vm}/vnc`, `…/{vm}/serial`                 | graphical / serial console        |
+| GET, POST | `/api/nodes/{id}/networks`, POST `…/networks/{net}/{start\|stop\|autostart\|noautostart\|delete}` | virtual networks |
+| GET, POST | `/api/nodes/{id}/pools`, `…/pools/{pool}/volumes`, DELETE `…/volumes/{vol}` | storage |
+| GET    | `…/pools/{pool}/import-check?name=`           | validate a name before uploading  |
+| POST   | `…/pools/{pool}/upload?name=` (raw body)      | upload an image (decompresses .xz/.gz/.bz2/.zst) |
+| POST   | `…/pools/{pool}/download` `{url, name?}`      | download job; `result` = volume path |
+| POST   | `/api/jobs/{job}/cancel`                      | cancel a running job (your own; admins any) |
+| GET    | `/api/nodes/{id}/devices`, `/api/nodes/{id}/interfaces` | host PCI/USB devices, host NICs |
+| GET, POST | `/api/nodes/{id}/firewall`                 | firewalld zones                   |
+| POST   | `/api/nodes/{id}/domains/{vm}/{action}`       | start, shutdown, reboot, forceoff, suspend, resume |
+| POST   | `/api/nodes/{id}/domains/{vm}/migrate`        | `{target \| destURI, live, persistent, undefineSource, copyStorage: ""\|all\|inc}` |
+| GET    | `/api/nodes/{id}/logs?priority=&unit=&lines=` | admin: host journal               |
+| POST   | `/api/nodes/{id}/power`                       | `{action: reboot\|poweroff}`      |
+| WS     | `/api/nodes/{id}/terminal`                    | PTY shell                         |
+| GET    | `/api/events`                                 | SSE: `nodes`, `node`, `log`, `job`, `domain` |
+| GET    | `/api/logs`                                   | activity log, merged with journal warnings for admins |
+| GET    | `/api/auth/config`, `/api/auth/me`            | sign-in options (`setup`: no admin yet), the signed-in user and role |
+| POST   | `/api/auth/claim` `{token}`                   | become the first admin with the setup token |
+| GET    | `/api/auth/providers`                         | admin: sign-in setup, callback URLs and rules |
+| GET    | `/api/users`                                  | admin: users and roles            |
+| PATCH  | `/api/users/{uid}` `{role}`                   | admin: set `pending`, `viewer`, `operator` or `admin` |
+| POST   | `/api/users/{uid}/signout`                    | admin: end all of the user's sessions |
+| DELETE | `/api/users/{uid}`                            | admin: forget the user (signs them out) |
+
+## Extending
+
+- **Backend:** implement `plugin.Plugin` and call `plugin.Register` from `init()`. Your routes are
+  served under `/api/plugins/<id>/` behind authentication, and the manifest appears in
+  `GET /api/plugins`.
+- **Frontend:** write a `UIPlugin` (`web/src/lib/plugins/`) and add it in `plugins/index.ts`. It
+  can add navigation entries, dashboard widgets, node detail tabs, pages under `/plugins/<path>`,
+  and colour schemes. virtdock's own dashboard and tabs are registered the same way
+  ([core.ts](../web/src/lib/plugins/core.ts)).
+- **Hypervisors:** `internal/hv.Driver` isolates libvirt specifics; the mock driver is a second
+  implementation.

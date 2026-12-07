@@ -1,0 +1,3 @@
+# PAM configuration for virtdock (Debian, Ubuntu).
+@include common-auth
+@include common-account

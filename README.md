@@ -1,2 +1,201 @@
-# virtdock
-Gui for LibVirt
+# <img src="docs/logo.svg" width="32" height="32" alt=""> virtdock
+
+A web UI for libvirt / KVM hosts. One dashboard for all your hypervisors: live metrics, VM
+consoles, storage, networking, and VM migration between hosts.
+
+> **Status:** early draft. Expect breaking changes.
+
+![What runs where: the browser talks to virtdock, which reaches each libvirt host over SSH, TCP or a local socket](docs/images/overview.excalidraw.svg)
+
+virtdock is a single Go binary with the web UI built in. It talks to libvirtd on each host over
+SSH (or TCP, or a local socket), so nothing needs to be installed on the hosts beyond libvirt
+itself.
+
+## What it does
+
+- **Dashboard** of every host: CPU, memory, VMs, recent activity and journal warnings.
+- **Hosts:** metrics, logs, a terminal, virtual networks, storage pools, firewalld zones, and
+  restart / shut down.
+- **VMs:** start / stop, graphical and serial consoles in the browser, disks (including bootable
+  USB and CD/DVD), network interfaces, snapshots, PCI / USB passthrough, shared folders, settings,
+  and a raw XML editor.
+- **Create VM wizard** with OS presets: install from an ISO, a disk image or PXE, with BIOS / UEFI,
+  Secure Boot and TPM.
+- **Images:** upload an ISO or disk image from the browser, or download one from a URL into a
+  storage pool. `.xz`, `.gz`, `.bz2` and `.zst` images are decompressed on the fly.
+- **Migration** between hosts, live or offline, with shared or copied storage.
+- **Sign-in** with OAuth / OIDC (Keycloak, GitHub, Google…) or the host's own accounts (PAM).
+- Works on phones and tablets; light and dark themes.
+
+## Try it
+
+You only need Docker. The demo has two simulated hosts, so there is no need for a libvirt host:
+
+```sh
+git clone https://github.com/virtdock/virtdock.git && cd virtdock
+docker compose up -d
+```
+
+Open <http://127.0.0.1:8080>. Stop it with `docker compose down`.
+
+The demo lets everyone in without signing in, so it listens on `127.0.0.1` only. To add your own
+hosts, put an SSH key in [deploy/compose/ssh/](deploy/compose/ssh/README.md) and add the host in
+the UI (**Nodes → Add node**, e.g. `ssh://virtdock@hv1.lan`). The config is
+[deploy/compose/virtdock.yaml](deploy/compose/virtdock.yaml), and
+[compose.yaml](compose.yaml) shows how to manage the Docker host's own libvirt (Linux).
+
+## Install
+
+| Where                        | How |
+| ---------------------------- | --- |
+| **On a Linux host**          | `.deb` / `.rpm` from [Releases](https://github.com/virtdock/virtdock/releases) (amd64, arm64): a systemd service that signs in with the host's accounts. See [Linux host](#linux-host). |
+| **Docker / Docker Compose**  | Image `ghcr.io/virtdock/virtdock` (amd64, arm64). It reads `/etc/virtdock/virtdock.yaml` and keeps its state in `/data`. Start from [compose.yaml](compose.yaml). |
+| **Kubernetes**               | Helm chart, published as an OCI artifact. It is exposed through a Gateway API HTTPRoute; see the [chart README](charts/virtdock/README.md). |
+
+```sh
+helm install virtdock oci://ghcr.io/virtdock/helm/virtdock \
+  --namespace virtdock --create-namespace -f values.yaml
+```
+
+Chart version `X` deploys image version `X`. Both come from the release tag.
+
+### Linux host
+
+```sh
+sudo apt install ./virtdock_<version>_amd64.deb          # Debian 10+, Ubuntu 20.04+
+sudo dnf install ./virtdock-<version>-1.x86_64.rpm       # Fedora, RHEL 8+
+sudo systemctl enable --now virtdock
+journalctl -u virtdock | grep setupToken                 # to become the first admin
+```
+
+The package installs a hardened systemd service that runs as the unprivileged user `virtdock`,
+the config `/etc/virtdock/virtdock.yaml` and the PAM service `/etc/pam.d/virtdock`. By default
+it listens on `127.0.0.1:8080` (`ssh -L 8080:127.0.0.1:8080 host` to reach it), manages this
+host through the libvirt socket, and lets members of `libvirt`, `sudo` or `wheel` sign in with
+their password.
+
+- Before opening it to the network, set `listen` and turn on HTTPS (`tls:` in the config, or a
+  reverse proxy with `trustProxy: true`). Passwords are only accepted over HTTPS or from the
+  host itself, and not through a proxy unless `trustProxy` is set.
+- On Fedora and RHEL only root can read `/etc/shadow`. Use OAuth sign-in there, or let the
+  service run as root with
+  [root.conf.example](deploy/systemd/virtdock.service.d/root.conf.example) (installed in
+  `/usr/share/doc/virtdock/`), which also allows host power and firewall changes on this host.
+
+## Configure
+
+Everything is in one YAML file. [config.example.yaml](config.example.yaml) documents every key.
+The essentials:
+
+```yaml
+listen: 127.0.0.1:8080
+nodes:                                  # more can be added in the UI
+  - name: hv1
+    uri: ssh://virtdock@hv1.lan         # the user needs access to libvirt (libvirt group)
+auth:
+  providers:                            # or auth.local.mode: pam, with a PAM build
+    - id: keycloak
+      type: oidc
+      issuer: https://keycloak.example.com/realms/homelab
+      clientID: virtdock
+      clientSecret: ${KEYCLOAK_CLIENT_SECRET}   # ${VAR} is read from the environment
+      allowedGroups: [virtdock-admins]
+```
+
+- **Without any sign-in** (`auth.local.mode: none`), everyone who reaches virtdock is an admin
+  acting as the OS user running it. It only allows that on a loopback address.
+- **Host requirements** (SSH keys, sudo for power and firewall, UEFI / TPM packages):
+  [docs/nodes.md](docs/nodes.md).
+- **Images and migration** (how uploads work, migration storage modes):
+  [docs/nodes.md](docs/nodes.md#images-iso-usb-and-disk-images).
+
+## Who can do what
+
+Signing in proves who someone is; a role decides what they may do. Everyone who signs in for
+the first time is **pending** and sees nothing until an admin approves them in
+**Settings → Users**.
+
+| Role         | May |
+| ------------ | --- |
+| **viewer**   | See hosts, VMs, metrics, the event log and jobs |
+| **operator** | Also start, stop, create, change, snapshot and migrate VMs, use VM consoles, and manage volumes. Disks and ISOs must come from a storage pool, and interfaces from a libvirt network |
+| **admin**    | Also add and remove hosts, host terminal, power, firewall and journal, networks, storage pools, raw XML, host paths, host bridges and macvtap, shared directories and passthrough devices, and users |
+
+The first admin either comes from the config (`adminUsers` / `adminGroups` on a provider or on
+`auth.local`), or enters the one-time **setup token** that virtdock logs (`setupToken=…`) while
+it has no admin. Every request is checked on the server; the UI only hides what a role cannot
+use.
+
+Operators can use every volume in every storage pool, so don't define pools over host
+directories or volume groups that hold more than VM images (a `dir` pool on `/`, a `logical`
+pool on the host's own volume group). To let operators put VMs on a host bridge, define a
+libvirt network for it (`<forward mode="bridge"/>`). Images that operators attach can't use a
+qcow2 backing file, and imports of qcow2 images with a backing or external data file are
+refused.
+
+## Architecture
+
+![Code architecture: the SvelteKit UI on top of internal/api, internal/node, the hv driver and the transports](docs/images/architecture.excalidraw.svg)
+
+How the layers divide the work, from the browser down:
+
+- **`web/`**: a SvelteKit (Svelte 5) single-page app, compiled and embedded in the binary.
+  - `lib/api.ts` is the REST client.
+  - `lib/stores/live` holds the live state, fed by one Server-Sent Events stream.
+- **`internal/api`**: HTTP. It serves the REST API, the SSE stream, and WebSockets for terminals
+  and consoles. Every request passes **`internal/auth`** first.
+- **`internal/node`**: the core. It keeps one connection per host alive, reconnecting with
+  backoff, and samples metrics every `pollInterval`. It also runs long tasks (migration, image
+  downloads) as cancellable jobs. Changes are published on **`internal/events`**.
+- **`internal/hv`**: the driver interface. The real implementation speaks the libvirt RPC
+  protocol in pure Go ([go-libvirt](https://github.com/digitalocean/go-libvirt), no cgo); the
+  mock implementation powers the demo.
+  - **`internal/virt`** converts libvirt XML to the API models and back.
+  - **`internal/hostcfg`** runs commands for what libvirt doesn't manage (firewall, host
+    interfaces).
+- **`internal/transport`**: how a host is reached: SSH, a unix socket, TCP or mock. Over SSH, one
+  connection carries libvirt RPC, shell commands, terminals and the VNC tunnel.
+
+![Data flow: actions go from the browser down to libvirtd; results come back as events over SSE](docs/images/dataflow.excalidraw.svg)
+
+Actions and updates travel separately. An action, such as starting a VM, is a POST that goes down
+the stack to libvirtd. The result comes back as a libvirt event that is streamed to **every** open
+browser, so all users see the same state.
+
+The diagrams are `.excalidraw.svg` files with the drawing embedded: open them in
+[excalidraw.com](https://excalidraw.com) or the VS Code Excalidraw extension to edit them. The
+API is listed in [docs/api.md](docs/api.md), which also covers plugins.
+
+## Development
+
+You need Go, Node and helm. For the container targets, you also need Docker.
+
+```sh
+make dev        # backend on :8080 + Vite with hot reload on http://localhost:5173
+make precheck   # everything CI checks: lint, tests, builds, chart, gosec, govulncheck, npm audit
+make help       # all targets
+```
+
+`make dev` uses `./config.yaml` (git-ignored; missing means no nodes), and saves nodes you add in
+the UI there. `make compose-up` runs the Docker Compose demo built from your checkout.
+
+### Releasing
+
+Create a GitHub release with a new tag `vX.Y.Z`, or push the tag:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+[release.yml](.github/workflows/release.yml) runs `make precheck`, then publishes everything with
+the version from the tag:
+
+- the image `ghcr.io/virtdock/virtdock:0.1.0` (plus `:0.1` and `:latest`);
+- the chart `oci://ghcr.io/virtdock/helm/virtdock` 0.1.0;
+- `.deb` and `.rpm` packages, binaries and checksums on the GitHub release.
+
+A tag like `v0.2.0-rc.1` makes a pre-release, which doesn't move `:latest`.
+
+## License
+
+Apache-2.0

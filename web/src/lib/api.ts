@@ -1,0 +1,664 @@
+// Typed client for the virtdock Go API. Types mirror internal/* structs.
+
+export type NodeStatus = 'connecting' | 'online' | 'error';
+
+export interface HostInfo {
+	hostname: string;
+	model: string;
+	hypervisor: string;
+	hypervisorVersion: string;
+	libvirtVersion: string;
+	cpus: number;
+	mhz: number;
+	sockets: number;
+	cores: number;
+	threads: number;
+	memoryBytes: number;
+}
+
+export interface MetricPoint {
+	t: number;
+	cpu: number;
+	mem: number;
+	memUsed: number;
+	memTotal: number;
+	load1: number;
+	netRx: number;
+	netTx: number;
+	vms: number;
+}
+
+export interface NodeSummary {
+	id: string;
+	name: string;
+	description?: string;
+	uri: string;
+	source: 'config' | 'user';
+	labels?: Record<string, string>;
+	endpoint: { kind: string; host?: string; port?: string; user?: string };
+	status: NodeStatus;
+	error?: string;
+	since: string;
+	info?: HostInfo;
+	latest?: MetricPoint;
+	uptime?: number;
+	load: [number, number, number];
+	domains: { total: number; running: number };
+	capabilities: { exec: boolean; terminal: boolean; migrate: boolean };
+}
+
+export interface Domain {
+	name: string;
+	uuid: string;
+	id: number;
+	state: string;
+	vcpus: number;
+	memoryBytes: number;
+	maxMemoryBytes: number;
+	cpuPercent: number;
+	persistent: boolean;
+	autostart: boolean;
+}
+
+export interface LogEntry {
+	id?: number;
+	time: string;
+	level: 'debug' | 'info' | 'warn' | 'error';
+	node?: string;
+	source: string;
+	message: string;
+}
+
+export interface Job {
+	id: string;
+	kind: string;
+	title: string;
+	status: 'running' | 'done' | 'failed';
+	error?: string;
+	started: string;
+	finished?: string;
+	user?: string;
+	node?: string;
+	/** Progress in bytes; total 0 = unknown size. */
+	done?: number;
+	total?: number;
+	/** Job-specific outcome, e.g. the path of a downloaded volume. */
+	result?: string;
+}
+
+/** A volume created by an upload or download. */
+export interface Imported {
+	pool: string;
+	name: string;
+	path: string;
+	format: 'raw' | 'qcow2';
+	iso: boolean;
+	bytes: number;
+}
+
+/** Upload a file into a storage pool; reports progress (0..1). Abort with signal. */
+export function uploadImage(nodeId: string, pool: string, file: File, onProgress: (f: number) => void, signal?: AbortSignal): Promise<Imported> {
+	return new Promise((resolve, reject) => {
+		const xhr = new XMLHttpRequest();
+		xhr.open('POST', `/api/nodes/${enc(nodeId)}/pools/${enc(pool)}/upload?name=${enc(file.name)}`);
+		xhr.setRequestHeader('X-Requested-With', 'virtdock');
+		xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+		xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+		xhr.onload = () => {
+			let body: { error?: string } & Partial<Imported> = {};
+			try {
+				body = JSON.parse(xhr.responseText);
+			} catch {
+				/* not json */
+			}
+			if (xhr.status === 401) onUnauthorized();
+			if (xhr.status >= 200 && xhr.status < 300) resolve(body as Imported);
+			else reject(new ApiError(xhr.status, body.error ?? xhr.statusText));
+		};
+		xhr.onerror = () => reject(new Error('Upload failed (connection lost)'));
+		xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
+		signal?.addEventListener('abort', () => xhr.abort());
+		xhr.send(file);
+	});
+}
+
+/** What a user may do; each role includes the ones before it. */
+export type Role = 'pending' | 'viewer' | 'operator' | 'admin';
+export const ROLES: Role[] = ['pending', 'viewer', 'operator', 'admin'];
+
+export interface User {
+	id: string;
+	login: string;
+	name: string;
+	email?: string;
+	avatar?: string;
+	provider: string;
+	groups?: string[];
+	role: Role;
+	/** The role comes from adminUsers / adminGroups in the config. */
+	configAdmin?: boolean;
+	created?: string;
+	lastLogin?: string;
+}
+
+export interface AuthConfig {
+	local: 'none' | 'pam' | 'disabled';
+	providers: { id: string; name: string; type: string }[];
+	/** No admin yet: a signed-in user can claim it with the setup token. */
+	setup: boolean;
+}
+
+export interface ProviderDetail {
+	id: string;
+	name: string;
+	type: string;
+	issuer?: string;
+	callbackURL: string;
+	allowAll?: boolean;
+	allowedUsers?: string[];
+	allowedDomains?: string[];
+	allowedGroups?: string[];
+	adminUsers?: string[];
+	adminGroups?: string[];
+	defaultRole: Role;
+}
+
+export interface SignInSetup {
+	baseURL: string;
+	baseURLFromConf: boolean;
+	providers: ProviderDetail[];
+	local: {
+		mode: AuthConfig['local'];
+		allowedUsers?: string[];
+		allowedGroups?: string[];
+		adminUsers?: string[];
+		adminGroups?: string[];
+		defaultRole: Role;
+	};
+}
+
+export interface PluginManifest {
+	id: string;
+	name: string;
+	version: string;
+	description?: string;
+	nav?: { label: string; path: string; icon?: string }[];
+}
+
+export class ApiError extends Error {
+	constructor(
+		public status: number,
+		message: string
+	) {
+		super(message);
+	}
+}
+
+/** Called on any 401 so the app can send the user to the login page. */
+let onUnauthorized: () => void = () => {};
+export function setUnauthorizedHandler(fn: () => void) {
+	onUnauthorized = fn;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+	const headers: Record<string, string> = { 'X-Requested-With': 'virtdock' };
+	if (body !== undefined) headers['Content-Type'] = 'application/json';
+	const res = await fetch(path, {
+		method,
+		headers,
+		body: body === undefined ? undefined : JSON.stringify(body),
+		credentials: 'same-origin'
+	});
+	if (res.status === 401 && !path.startsWith('/api/auth/')) onUnauthorized();
+	if (!res.ok) {
+		let msg = res.statusText;
+		try {
+			msg = (await res.json()).error ?? msg;
+		} catch {
+			/* not json */
+		}
+		throw new ApiError(res.status, msg);
+	}
+	if (res.status === 204 || res.status === 202 && res.headers.get('content-length') === '0') {
+		return undefined as T;
+	}
+	const text = await res.text();
+	return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export const api = {
+	get: <T>(p: string) => request<T>('GET', p),
+	post: <T>(p: string, body?: unknown) => request<T>('POST', p, body ?? {}),
+	del: <T>(p: string) => request<T>('DELETE', p),
+	put: <T>(p: string, body?: unknown) => request<T>('PUT', p, body ?? {}),
+	patch: <T>(p: string, body?: unknown) => request<T>('PATCH', p, body ?? {}),
+
+	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
+	node: (id: string) => request<NodeSummary>('GET', `/api/nodes/${enc(id)}`),
+	metrics: (id: string, since = 0) => request<MetricPoint[]>('GET', `/api/nodes/${enc(id)}/metrics?since=${since}`),
+	domains: (id: string) => request<Domain[]>('GET', `/api/nodes/${enc(id)}/domains`),
+	domainAction: (id: string, dom: string, action: string) =>
+		request<void>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/${enc(action)}`, {}),
+	migrate: (
+		id: string,
+		dom: string,
+		body: { target?: string; destURI?: string; live: boolean; persistent: boolean; undefineSource: boolean; copyStorage?: '' | 'all' | 'inc' }
+	) =>
+		request<Job>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate`, body),
+	migrationTargets: (id: string) => request<NodeSummary[]>('GET', `/api/nodes/${enc(id)}/migration-targets`),
+	nodeLogs: (id: string, q: { lines?: number; priority?: number; unit?: string }) =>
+		request<LogEntry[]>('GET', `/api/nodes/${enc(id)}/logs?${qs(q)}`),
+	power: (id: string, action: 'reboot' | 'poweroff') => request<void>('POST', `/api/nodes/${enc(id)}/power`, { action }),
+	reconnect: (id: string) => request<void>('POST', `/api/nodes/${enc(id)}/reconnect`, {}),
+	addNode: (n: { name: string; uri: string; description?: string; identityFile?: string; migrationURI?: string }) =>
+		request<NodeSummary>('POST', '/api/nodes', n),
+	removeNode: (id: string) => request<void>('DELETE', `/api/nodes/${enc(id)}`),
+	logs: (limit = 50) => request<LogEntry[]>('GET', `/api/logs?limit=${limit}`),
+	jobs: () => request<Job[]>('GET', '/api/jobs'),
+	cancelJob: (job: string) => request<void>('POST', `/api/jobs/${enc(job)}/cancel`, {}),
+	plugins: () => request<PluginManifest[]>('GET', '/api/plugins'),
+	info: () => request<{ version: string; pollInterval: number; historySize: number }>('GET', '/api/info'),
+
+	authConfig: () => request<AuthConfig>('GET', '/api/auth/config'),
+	me: () => request<User | null>('GET', '/api/auth/me'),
+	login: (username: string, password: string) => request<User>('POST', '/api/auth/login', { username, password }),
+	logout: () => request<void>('POST', '/api/auth/logout', {}),
+	claimAdmin: (token: string) => request<User>('POST', '/api/auth/claim', { token }),
+	signInSetup: () => request<SignInSetup>('GET', '/api/auth/providers'),
+	users: () => request<User[]>('GET', '/api/users'),
+	setRole: (id: string, role: Role) => request<User>('PATCH', `/api/users/${enc(id)}`, { role }),
+	signOutUser: (id: string) => request<void>('POST', `/api/users/${enc(id)}/signout`, {}),
+	removeUser: (id: string) => request<void>('DELETE', `/api/users/${enc(id)}`)
+};
+
+function enc(s: string) {
+	return encodeURIComponent(s);
+}
+
+function qs(q: Record<string, string | number | undefined>) {
+	const p = new URLSearchParams();
+	for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
+	return p.toString();
+}
+
+// ---- VM detail / configuration (internal/virt) ----
+
+export interface VMDisk {
+	target: string;
+	bus: string;
+	device: 'disk' | 'cdrom' | 'floppy' | 'lun';
+	type: string;
+	source: string;
+	pool?: string;
+	volume?: string;
+	format?: string;
+	readonly: boolean;
+	shareable: boolean;
+	bootOrder?: number;
+	cache?: string;
+	capacity?: number;
+	allocation?: number;
+}
+export interface VMInterface {
+	mac: string;
+	type: string;
+	source: string;
+	mode?: string;
+	model?: string;
+	linkState: string;
+	bootOrder?: number;
+	target?: string;
+	ips: string[];
+}
+export interface VMFilesystem {
+	source: string;
+	target: string;
+	driver: string;
+	readonly: boolean;
+}
+export interface VMHostdev {
+	type: string;
+	id: string;
+	address?: string;
+	vendor?: string;
+	product?: string;
+}
+export interface VMGraphics {
+	type: 'vnc' | 'spice';
+	port: number;
+	listen: string;
+	autoport: boolean;
+	password: boolean;
+}
+export interface VMConfig {
+	name: string;
+	uuid: string;
+	id?: number;
+	title?: string;
+	description?: string;
+	state: string;
+	persistent: boolean;
+	autostart: boolean;
+	osinfo?: string;
+	type: string;
+	arch: string;
+	machine: string;
+	firmware: string;
+	secureBoot: boolean;
+	bootOrder: string[];
+	vcpus: number;
+	maxVcpus: number;
+	cpuMode: string;
+	memoryBytes: number;
+	maxMemoryBytes: number;
+	sharedMemory: boolean;
+	disks: VMDisk[];
+	interfaces: VMInterface[];
+	filesystems: VMFilesystem[];
+	hostdevs: VMHostdev[];
+	graphics: VMGraphics[];
+	video?: string;
+	serial: boolean;
+	tpm?: string;
+	guestAgent: boolean;
+	agentOnline: boolean;
+	pendingRestart: boolean;
+}
+export interface VMDetail extends VMConfig {
+	next?: VMConfig;
+	cpuPercent: number;
+	snapshots: number;
+	node: string;
+}
+export interface VMPoint {
+	t: number;
+	cpu: number;
+	memUsed: number;
+	memTotal: number;
+	diskRd: number;
+	diskWr: number;
+	netRx: number;
+	netTx: number;
+}
+export interface Snapshot {
+	name: string;
+	description?: string;
+	state: string;
+	created: string;
+	parent?: string;
+	current: boolean;
+	memory: boolean;
+	external: boolean;
+}
+export interface DiskSpec {
+	mode: 'new' | 'existing' | 'cdrom';
+	/** Make this the first boot device (per-device boot order). */
+	bootFirst?: boolean;
+	/** USB disks: present as a removable stick. */
+	removable?: boolean;
+	pool?: string;
+	name?: string;
+	sizeBytes?: number;
+	format?: string;
+	path?: string;
+	bus?: string;
+	cache?: string;
+	readonly?: boolean;
+}
+export interface NICSpec {
+	type: 'network' | 'bridge' | 'direct';
+	source: string;
+	mode?: string;
+	model?: string;
+	mac?: string;
+}
+export interface FilesystemSpec {
+	source: string;
+	target: string;
+	driver: 'virtiofs' | '9p';
+	readonly: boolean;
+}
+export interface Settings {
+	title?: string;
+	description?: string;
+	vcpus?: number;
+	maxVcpus?: number;
+	cpuMode?: string;
+	memoryBytes?: number;
+	maxMemoryBytes?: number;
+	bootOrder?: string[];
+	autostart?: boolean;
+}
+export interface HostDevice {
+	id: string;
+	type: 'pci' | 'usb';
+	address: string;
+	vendor: string;
+	product: string;
+	vendorId: string;
+	productId: string;
+	class?: string;
+	iommuGroup: number;
+	driver?: string;
+	usedBy?: string;
+}
+
+// ---- host objects ----
+
+export interface Network {
+	name: string;
+	uuid: string;
+	mode: string;
+	bridge: string;
+	forwardDev?: string;
+	ipv4?: string;
+	ipv6?: string;
+	dhcpStart?: string;
+	dhcpEnd?: string;
+	domain?: string;
+	active: boolean;
+	autostart: boolean;
+	persistent: boolean;
+	xml?: string;
+}
+export interface NetworkSpec {
+	name: string;
+	mode: string;
+	bridge?: string;
+	forwardDev?: string;
+	ipv4?: string;
+	dhcp: boolean;
+	dhcpStart?: string;
+	dhcpEnd?: string;
+	domain?: string;
+	autostart: boolean;
+}
+export interface Lease {
+	mac: string;
+	ip: string;
+	prefix: number;
+	hostname?: string;
+	expiry: number;
+}
+export interface Pool {
+	name: string;
+	uuid: string;
+	type: string;
+	path: string;
+	source?: string;
+	active: boolean;
+	autostart: boolean;
+	persistent: boolean;
+	capacity: number;
+	allocation: number;
+	available: number;
+	xml?: string;
+}
+export interface PoolSpec {
+	name: string;
+	type: string;
+	path?: string;
+	host?: string;
+	sourcePath?: string;
+	format?: string;
+	devices?: string[];
+	vgName?: string;
+	build: boolean;
+	autostart: boolean;
+}
+export interface Volume {
+	name: string;
+	path: string;
+	type: string;
+	format: string;
+	capacity: number;
+	allocation: number;
+	usedBy: string[];
+}
+export interface HostInterface {
+	name: string;
+	kind: string;
+	state: string;
+	mac?: string;
+	mtu: number;
+	master?: string;
+	addrs: string[];
+}
+export interface FirewallZone {
+	name: string;
+	active: boolean;
+	default: boolean;
+	target: string;
+	interfaces: string[];
+	sources: string[];
+	services: string[];
+	ports: string[];
+	masquerade: boolean;
+	forward: boolean;
+	richRules: string[];
+}
+export interface Firewall {
+	backend: string;
+	running: boolean;
+	writable: boolean;
+	message?: string;
+	zones: FirewallZone[];
+	services: string[];
+}
+export interface HostCaps {
+	arch: string;
+	domainType: string;
+	emulator: string;
+	machines: string[];
+	defaultMachine: string;
+	maxVcpus: number;
+	firmwares: string[];
+	secureBoot: boolean;
+	tpm: boolean;
+	virtiofs: boolean;
+	videos: string[] | null;
+	graphics: string[] | null;
+}
+export interface CreateOptions {
+	caps: HostCaps;
+	networks: Network[];
+	pools: Pool[];
+	bridges: string[];
+	interfaces: string[];
+	existing: string[] | null;
+}
+export interface CreateRequest {
+	name: string;
+	title?: string;
+	description?: string;
+	osinfo?: string;
+	osFamily: string;
+	machine?: string;
+	firmware: string;
+	secureBoot: boolean;
+	tpm: boolean;
+	vcpus: number;
+	cpuMode?: string;
+	memoryBytes: number;
+	install: 'iso' | 'pxe' | 'import' | 'none';
+	iso?: string;
+	disks: DiskSpec[];
+	nics: NICSpec[];
+	filesystems?: FilesystemSpec[];
+	graphics: 'vnc' | 'spice' | 'none';
+	video?: string;
+	guestAgent: boolean;
+	rng: boolean;
+	serial: boolean;
+	autostart: boolean;
+	start: boolean;
+}
+
+type Pending = { pendingRestart: boolean };
+
+const vmPath = (id: string, vm: string) => `/api/nodes/${enc(id)}/domains/${enc(vm)}`;
+const nodePath = (id: string) => `/api/nodes/${enc(id)}`;
+
+export const vmApi = {
+	detail: (id: string, vm: string) => request<VMDetail>('GET', vmPath(id, vm)),
+	xml: async (id: string, vm: string, inactive = false) => {
+		const res = await fetch(`${vmPath(id, vm)}/xml${inactive ? '?inactive=1' : ''}`, { credentials: 'same-origin' });
+		if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? res.statusText);
+		return res.text();
+	},
+	defineXML: (id: string, vm: string, xml: string) => request<void>('PUT', `${vmPath(id, vm)}/xml`, { xml }),
+	settings: (id: string, vm: string, s: Settings) => request<void>('PATCH', vmPath(id, vm), s),
+	remove: (id: string, vm: string, storage: boolean) =>
+		request<{ warnings?: string[] } | undefined>('DELETE', `${vmPath(id, vm)}?storage=${storage}`),
+	metrics: (id: string, vm: string, since = 0) => request<VMPoint[]>('GET', `${vmPath(id, vm)}/metrics?since=${since}`),
+	addDisk: (id: string, vm: string, s: DiskSpec) => request<Pending>('POST', `${vmPath(id, vm)}/disks`, s),
+	removeDisk: (id: string, vm: string, target: string, storage: boolean) =>
+		request<Pending>('DELETE', `${vmPath(id, vm)}/disks/${enc(target)}?storage=${storage}`),
+	media: (id: string, vm: string, target: string, path: string, bootFirst = false) =>
+		request<Pending>('PUT', `${vmPath(id, vm)}/disks/${enc(target)}/media`, { path, bootFirst }),
+	addNIC: (id: string, vm: string, s: NICSpec) => request<Pending>('POST', `${vmPath(id, vm)}/interfaces`, s),
+	removeNIC: (id: string, vm: string, mac: string) => request<Pending>('DELETE', `${vmPath(id, vm)}/interfaces/${enc(mac)}`),
+	link: (id: string, vm: string, mac: string, up: boolean) =>
+		request<Pending>('PUT', `${vmPath(id, vm)}/interfaces/${enc(mac)}/link`, { up }),
+	addFS: (id: string, vm: string, s: FilesystemSpec) => request<Pending>('POST', `${vmPath(id, vm)}/filesystems`, s),
+	removeFS: (id: string, vm: string, tag: string) => request<Pending>('DELETE', `${vmPath(id, vm)}/filesystems/${enc(tag)}`),
+	addHostdev: (id: string, vm: string, devId: string) => request<Pending>('POST', `${vmPath(id, vm)}/hostdevs`, { id: devId }),
+	removeHostdev: (id: string, vm: string, devId: string) => request<Pending>('DELETE', `${vmPath(id, vm)}/hostdevs/${enc(devId)}`),
+	snapshots: (id: string, vm: string) => request<Snapshot[]>('GET', `${vmPath(id, vm)}/snapshots`),
+	snapshot: (id: string, vm: string, s: { name?: string; description?: string; diskOnly?: boolean }) =>
+		request<void>('POST', `${vmPath(id, vm)}/snapshots`, s),
+	revert: (id: string, vm: string, snap: string) => request<void>('POST', `${vmPath(id, vm)}/snapshots/${enc(snap)}/revert`, {}),
+	deleteSnapshot: (id: string, vm: string, snap: string) => request<void>('DELETE', `${vmPath(id, vm)}/snapshots/${enc(snap)}`),
+	wsURL: (id: string, vm: string, kind: 'vnc' | 'serial') =>
+		`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${vmPath(id, vm)}/${kind}`
+};
+
+export const hostApi = {
+	createOptions: (id: string) => request<CreateOptions>('GET', `${nodePath(id)}/create-options`),
+	create: (id: string, r: CreateRequest, dryRun = false) =>
+		request<{ name?: string; warnings?: string[] | null; xml?: string; volumes?: { pool: string; name: string }[] }>(
+			'POST',
+			`${nodePath(id)}/domains${dryRun ? '?dryRun=true' : ''}`,
+			r
+		),
+	networks: (id: string) => request<Network[]>('GET', `${nodePath(id)}/networks`),
+	createNetwork: (id: string, s: NetworkSpec) => request<{ warnings?: string[] }>('POST', `${nodePath(id)}/networks`, s),
+	networkAction: (id: string, net: string, action: string) => request<void>('POST', `${nodePath(id)}/networks/${enc(net)}/${action}`, {}),
+	leases: (id: string, net: string) => request<Lease[]>('GET', `${nodePath(id)}/networks/${enc(net)}/leases`),
+	pools: (id: string) => request<Pool[]>('GET', `${nodePath(id)}/pools`),
+	createPool: (id: string, s: PoolSpec) => request<void>('POST', `${nodePath(id)}/pools`, s),
+	poolAction: (id: string, pool: string, action: string) => request<void>('POST', `${nodePath(id)}/pools/${enc(pool)}/${action}`, {}),
+	volumes: (id: string, pool: string) => request<Volume[]>('GET', `${nodePath(id)}/pools/${enc(pool)}/volumes`),
+	createVolume: (id: string, pool: string, v: { name: string; sizeBytes: number; format: string }) =>
+		request<{ path: string }>('POST', `${nodePath(id)}/pools/${enc(pool)}/volumes`, v),
+	importCheck: (id: string, pool: string, name: string) =>
+		request<{ name: string }>('GET', `${nodePath(id)}/pools/${enc(pool)}/import-check?name=${enc(name)}`),
+	download: (id: string, pool: string, url: string, name?: string) =>
+		request<Job>('POST', `${nodePath(id)}/pools/${enc(pool)}/download`, { url, name: name || undefined }),
+	deleteVolume: (id: string, pool: string, vol: string) => request<void>('DELETE', `${nodePath(id)}/pools/${enc(pool)}/volumes/${enc(vol)}`),
+	devices: (id: string) => request<HostDevice[]>('GET', `${nodePath(id)}/devices`),
+	interfaces: (id: string) => request<HostInterface[]>('GET', `${nodePath(id)}/interfaces`),
+	firewall: (id: string) => request<Firewall>('GET', `${nodePath(id)}/firewall`),
+	firewallChange: (id: string, c: { zone: string; op: 'add' | 'remove'; kind: 'service' | 'port'; value: string }) =>
+		request<void>('POST', `${nodePath(id)}/firewall`, c)
+};

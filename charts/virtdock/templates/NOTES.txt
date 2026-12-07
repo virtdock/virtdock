@@ -1,0 +1,61 @@
+{{- $fullname := include "virtdock.fullname" . -}}
+{{- $baseURL := include "virtdock.baseURL" . -}}
+{{- $ns := .Release.Namespace -}}
+virtdock {{ .Chart.AppVersion }} is installed as "{{ $fullname }}" in namespace "{{ $ns }}".
+
+REACHING IT
+{{- if .Values.httpRoute.enabled }}
+
+  HTTPRoute {{ $fullname }} serves: {{ .Values.httpRoute.hostnames | join ", " | default "every hostname of its parent Gateway" }}
+{{- with $baseURL }}
+  {{ . }}
+{{- end }}
+{{- else }}
+
+  No HTTPRoute is enabled. Port-forward to the Service:
+
+    kubectl --namespace {{ $ns }} port-forward svc/{{ $fullname }} 8080:{{ .Values.service.port }}
+
+  and open http://127.0.0.1:8080
+{{- end }}
+
+SIGNING IN
+{{- if .Values.config.auth.providers }}
+
+  Register this redirect (callback) URL with each OAuth provider:
+{{- range .Values.config.auth.providers }}
+    {{ .id | default .type }}: {{ $baseURL | default "<baseURL>" }}/api/auth/oauth/{{ .id | default .type }}/callback
+{{- end }}
+{{- if not $baseURL }}
+
+  config.baseURL is not set, so callback URLs are built from the address each
+  request arrives on. Set it to the address users type into their browser.
+{{- end }}
+
+  New users wait as "pending" until an admin approves them in Settings -> Users.
+  While there is no admin, the first person to sign in becomes one with the
+  setup token from the log:
+
+    kubectl --namespace {{ $ns }} logs deploy/{{ $fullname }} | grep setupToken
+{{- else if eq (toString .Values.config.auth.local.mode) "none" }}
+
+  config.auth.local.mode is "none": everyone who reaches the pod is let in.
+  Only do this behind a proxy that authenticates users.
+{{- else }}
+
+  WARNING: no OAuth/OIDC provider is configured under config.auth.providers,
+  and the image has no local accounts, so nobody can sign in yet.
+{{- end }}
+
+NODES
+{{- if not (include "virtdock.hasSSH" .) }}
+
+  No SSH key is mounted (ssh.existingSecret or ssh.privateKey), so ssh:// nodes
+  cannot be reached.
+{{- end }}
+{{- if .Values.config.nodes }}
+
+  From values: {{ range $i, $n := .Values.config.nodes }}{{ if $i }}, {{ end }}{{ $n.name | default $n.uri }}{{ end }}
+{{- end }}
+  Nodes can also be added in the UI{{ if not .Values.persistence.enabled }}, but with persistence.enabled=false
+  they are lost when the pod restarts{{ end }}.

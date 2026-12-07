@@ -1,0 +1,232 @@
+# Default values for the virtdock chart.
+#
+# One pod, one replica: virtdock keeps node connections, metric history, jobs
+# and open consoles in memory, so a second replica would be a second, separate
+# app. The pod reaches libvirt on your hosts over SSH (or TCP); it needs no
+# access to the Kubernetes API.
+
+image:
+  # Built from the Dockerfile and published for linux/amd64 and linux/arm64 by
+  # .github/workflows/release.yml on every release tag.
+  repository: ghcr.io/virtdock/virtdock
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Pin by digest instead, e.g. sha256:0123...; takes precedence over tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+#  - name: ghcr-pull
+
+nameOverride: ""
+fullnameOverride: ""
+
+podAnnotations: {}
+podLabels: {}
+
+# The image runs as uid/gid 65532 and writes only to /data and /tmp, both of
+# which the chart mounts.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  # Makes the data volume group-owned by 65532.
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+priorityClassName: ""
+
+# Running uploads, downloads and migrations end with the process.
+terminationGracePeriodSeconds: 30
+
+# virtdock's config file, written to a Secret and mounted at
+# /etc/virtdock/virtdock.yaml. config.example.yaml in the repository documents
+# every key. ${VAR} references are expanded from the container environment, so
+# secrets can come from extraEnv instead of living in values.
+#
+# The chart sets listen (:8080) and dataDir (/data) itself, and fills in
+# ssh.identityFiles / ssh.knownHostsFiles when an SSH key is mounted (see ssh
+# below).
+config:
+  # The address users type into their browser, e.g. https://virtdock.example.com.
+  # Used for OAuth callback URLs (<baseURL>/api/auth/oauth/<id>/callback). When
+  # empty and httpRoute is enabled, https://<first httpRoute hostname> is used.
+  baseURL: ""
+  # Trust X-Forwarded-Proto / -Host / -For from the gateway in front of the
+  # pod, so virtdock knows the browser used HTTPS (secure cookies) and sees
+  # the real client address (sign-in rate limits, logs). Set it to false if
+  # clients can reach the Service without going through the gateway.
+  trustProxy: true
+  pollInterval: 5s
+  # Nodes from values. Nodes added in the UI are stored under /data (see
+  # persistence) and survive restarts only with a persistent volume.
+  nodes: []
+  #  - name: hv1
+  #    uri: ssh://virtdock@hv1.lan
+  #  - name: demo
+  #    uri: mock://demo        # fake data, for trying the UI
+  ssh:
+    # No ~/.ssh in the pod; the key and known_hosts come from the ssh Secret.
+    useSSHConfig: false
+    useAgent: false
+    # Trust a host's key the first time it is seen and record it in
+    # /data/known_hosts. Changed keys are still rejected. Prefer
+    # ssh.knownHosts below.
+    acceptNewHostKeys: false
+  auth:
+    local:
+      # The image has no PAM, so there are no local accounts. Sign-in is
+      # through the OAuth/OIDC providers below. Set mode "none" together with
+      # allowInsecure: true only behind a proxy that authenticates for you
+      # (e.g. oauth2-proxy): everyone who reaches the pod is let in. Without
+      # sign-in, virtdock only answers requests for IP addresses, localhost
+      # and the baseURL host name (against DNS rebinding).
+      mode: disabled
+    sessionTTL: 12h
+    # Everyone who signs in starts as "pending" and sees nothing until an
+    # admin gives them a role (viewer, operator or admin) in Settings -> Users.
+    # The first admin is either named below (adminUsers / adminGroups on a
+    # provider) or claims the role with the one-time setup token that virtdock
+    # logs while it has no admin:
+    #   kubectl logs deploy/<release> | grep setupToken
+    # To choose the token yourself, put it in a Secret and reference it:
+    #   setupToken: ${VIRTDOCK_SETUP_TOKEN}     # plus an extraEnv entry
+    providers: []
+    #  - id: keycloak
+    #    type: oidc                      # oidc | github | google | facebook
+    #    name: Keycloak
+    #    issuer: https://keycloak.example.com/realms/homelab
+    #    clientID: virtdock
+    #    clientSecret: ${KEYCLOAK_CLIENT_SECRET}   # from extraEnv below
+    #    allowedGroups: [virtdock-users, virtdock-admins]
+    #    adminGroups: [virtdock-admins]
+    #    defaultRole: viewer               # pending | viewer | operator
+    #  - id: github
+    #    type: github
+    #    clientID: Ov23li0000000000000
+    #    clientSecret: ${GITHUB_CLIENT_SECRET}
+    #    allowedUsers: [your-github-login]
+    #    adminUsers: [your-github-login]
+
+# The SSH private key virtdock uses to reach ssh:// nodes, and the known_hosts
+# that verifies them. Mounted read-only at /etc/virtdock/ssh.
+ssh:
+  # An existing Secret with the keys id_ed25519 and known_hosts:
+  #   kubectl create secret generic virtdock-ssh \
+  #     --from-file=id_ed25519=./virtdock_ed25519 \
+  #     --from-file=known_hosts=./known_hosts
+  existingSecret: ""
+  # Or have the chart create one. Keep keys out of values files you commit.
+  privateKey: ""
+  knownHosts: ""
+
+service:
+  type: ClusterIP
+  # The container always listens on 8080 (named port "http"); this is the
+  # Service's port in front of it.
+  port: 80
+  # Only used with type NodePort or LoadBalancer. Empty lets Kubernetes pick.
+  nodePort: ""
+  annotations: {}
+
+# Gateway API HTTPRoute. Needs the Gateway API CRDs and a Gateway to attach to.
+httpRoute:
+  enabled: false
+  annotations: {}
+  # Required when enabled: the Gateway (and listener) to attach to.
+  parentRefs: []
+  #  - name: public
+  #    namespace: gateway-system
+  #    sectionName: https
+  hostnames: []
+  #  - virtdock.example.com
+  matches:
+    - path:
+        type: PathPrefix
+        value: /
+  # Per-rule timeouts (an extended Gateway API feature). The UI keeps a
+  # Server-Sent Events stream open, and consoles and terminals are WebSockets,
+  # and image uploads can take a while. If the gateway cuts those, disable the
+  # request timeout where the implementation supports it:
+  #   request: "0s"
+  timeouts: {}
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    # Uploads stream through without buffering; memory grows mostly with the
+    # number of nodes (metric history) and open consoles.
+    memory: 256Mi
+
+startupProbe:
+  httpGet:
+    path: /api/healthz
+    port: http
+  periodSeconds: 2
+  failureThreshold: 30
+livenessProbe:
+  httpGet:
+    path: /api/healthz
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+readinessProbe:
+  httpGet:
+    path: /api/healthz
+    port: http
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+# /data holds what virtdock remembers: nodes added in the UI, the session
+# signing key (without it every restart signs everybody out) and hosts trusted
+# with acceptNewHostKeys.
+persistence:
+  enabled: true
+  # Use an existing PVC instead of creating one.
+  existingClaim: ""
+  # "" uses the cluster's default StorageClass; "-" sets storageClassName: ""
+  # to bind to a pre-provisioned volume.
+  storageClass: ""
+  # One replica with strategy Recreate, so ReadWriteOnce is enough.
+  accessModes:
+    - ReadWriteOnce
+  size: 256Mi
+  annotations: {}
+  # Annotate the PVC with helm.sh/resource-policy: keep, so `helm uninstall`
+  # leaves it behind.
+  keep: false
+
+# Extra environment variables, e.g. the OAuth client secrets referenced as
+# ${VAR} in config:
+#  - name: KEYCLOAK_CLIENT_SECRET
+#    valueFrom:
+#      secretKeyRef:
+#        name: virtdock-oauth
+#        key: client-secret
+extraEnv: []
+extraEnvFrom: []
+
+extraVolumes: []
+extraVolumeMounts: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

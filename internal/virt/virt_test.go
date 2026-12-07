@@ -1,0 +1,166 @@
+package virt
+
+import (
+	"strings"
+	"testing"
+)
+
+var x86 = HostCaps{Arch: "x86_64", DomainType: "kvm", DefaultMachine: "q35", MaxVCPUs: 255, Firmwares: []string{"bios", "efi"}, SecureBoot: true, TPM: true}
+
+func TestBuildDomainWindows(t *testing.T) {
+	plan, err := BuildDomain(CreateRequest{
+		Name: "win11", OSFamily: "windows", OSInfo: "http://microsoft.com/win/11",
+		Firmware: "efi", SecureBoot: true, TPM: true, VCPUs: 4, MemoryBytes: 8 << 30,
+		Install: "iso", ISO: "/srv/iso/win.iso",
+		Disks:    []DiskSpec{{Mode: "new", Pool: "default", SizeBytes: 64 << 30}},
+		NICs:     []NICSpec{{Type: "bridge", Source: "br0"}},
+		Graphics: "spice",
+	}, x86)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`<os firmware="efi">`, `name="secure-boot"`, `<smm state="on">`, `<hyperv mode="custom">`,
+		`offset="localtime"`, `<model type="e1000e">`, `bus="sata"`, `<tpm model="tpm-crb">`,
+		`<graphics type="spice"`, `<model type="qxl"`, `<boot dev="cdrom">`, `libosinfo:os id="http://microsoft.com/win/11"`,
+	} {
+		if !strings.Contains(plan.XML, want) {
+			t.Errorf("missing %s in\n%s", want, plan.XML)
+		}
+	}
+	if len(plan.Volumes) != 1 || plan.Volumes[0].Name != "win11.qcow2" {
+		t.Errorf("volumes = %+v", plan.Volumes)
+	}
+	// The ISO is sda, so the new SATA disk must not collide with it.
+	if strings.Count(plan.XML, `dev="sda"`) != 1 || !strings.Contains(plan.XML, `dev="sdb"`) {
+		t.Errorf("disk targets collide:\n%s", plan.XML)
+	}
+}
+
+func TestBuildDomainValidation(t *testing.T) {
+	base := CreateRequest{Name: "ok", VCPUs: 1, MemoryBytes: 1 << 30, Graphics: "vnc"}
+	cases := map[string]func(*CreateRequest){
+		"bad name":     func(r *CreateRequest) { r.Name = "../x" },
+		"no cpu":       func(r *CreateRequest) { r.VCPUs = 0 },
+		"tiny memory":  func(r *CreateRequest) { r.MemoryBytes = 1 << 20 },
+		"sb bios":      func(r *CreateRequest) { r.Firmware = "bios"; r.SecureBoot = true },
+		"iso missing":  func(r *CreateRequest) { r.Install = "iso" },
+		"pxe w/o nic":  func(r *CreateRequest) { r.Install = "pxe" },
+		"no pool":      func(r *CreateRequest) { r.Disks = []DiskSpec{{Mode: "new", SizeBytes: 1}} },
+		"bad mac":      func(r *CreateRequest) { r.NICs = []NICSpec{{Source: "default", MAC: "zz"}} },
+		"too many cpu": func(r *CreateRequest) { r.VCPUs = 999 },
+	}
+	for name, mod := range cases {
+		r := base
+		mod(&r)
+		if _, err := BuildDomain(r, x86); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+	if _, err := BuildDomain(base, x86); err != nil {
+		t.Errorf("base request: %v", err)
+	}
+}
+
+func TestSettingsAndRestart(t *testing.T) {
+	plan, err := BuildDomain(CreateRequest{Name: "vm", VCPUs: 2, MemoryBytes: 2 << 30, Graphics: "vnc", OSFamily: "linux"}, x86)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, _ := ParseDomain(plan.XML)
+	cfg, _ := ParseDomain(plan.XML)
+	v, m := 4, uint64(4<<30)
+	if err := ApplySettings(cfg, Settings{VCPUs: &v, MemoryBytes: &m}); err != nil {
+		t.Fatal(err)
+	}
+	if d := Detail(cfg); d.VCPUs != 4 || d.MemoryBytes != 4<<30 {
+		t.Errorf("settings not applied: %+v", d)
+	}
+	if !NeedsRestart(live, cfg) {
+		t.Error("expected pending restart")
+	}
+	one := 1
+	bad := 0
+	if ApplySettings(cfg, Settings{VCPUs: &bad}) == nil || ApplySettings(cfg, Settings{VCPUs: &one}) != nil {
+		t.Error("vcpu validation")
+	}
+}
+
+func TestNetworkXML(t *testing.T) {
+	x, err := NetworkXML(NetworkSpec{Name: "lab", Mode: "nat", IPv4: "192.168.50.1/24", DHCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := ParseNetwork(x)
+	if err != nil || n.IPv4 != "192.168.50.1/24" || n.DHCPStart != "192.168.50.2" || n.DHCPEnd != "192.168.50.254" || n.Mode != "nat" {
+		t.Errorf("round trip: %+v %v\n%s", n, err, x)
+	}
+	if _, err := NetworkXML(NetworkSpec{Name: "x", Mode: "nat", IPv4: "10.0.0.1/24", DHCP: true, DHCPStart: "10.0.1.2", DHCPEnd: "10.0.1.9"}); err == nil {
+		t.Error("expected out-of-subnet DHCP error")
+	}
+}
+
+func TestNodeDevice(t *testing.T) {
+	h, ok := ParseNodeDevice(`<device><name>pci_0000_01_00_0</name><capability type="pci"><class>0x030000</class><domain>0</domain><bus>1</bus><slot>0</slot><function>0</function><product id="0x2684">GPU</product><vendor id="0x10de">NVIDIA</vendor><iommuGroup number="14"/></capability></device>`)
+	if !ok || h.Address != "0000:01:00.0" || h.IOMMUGroup != 14 {
+		t.Fatalf("%+v", h)
+	}
+	x, err := HostdevXML(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := ParseDomain(`<domain><name>a</name><devices>` + x + `</devices></domain>`)
+	if FindHostdev(d, HostdevID(h)) == "" {
+		t.Errorf("attached device not found by id %s", HostdevID(h))
+	}
+}
+
+func TestBootFirst(t *testing.T) {
+	d, _ := ParseDomain(`<domain><name>a</name><os><type>hvm</type><boot dev="cdrom"/><boot dev="hd"/></os><devices>
+<disk type="file" device="disk"><source file="/a.qcow2"/><target dev="vda" bus="virtio"/></disk>
+<disk type="file" device="cdrom"><source file="/x.iso"/><target dev="sda" bus="sata"/></disk>
+<disk type="file" device="disk"><source file="/stick.img"/><target dev="sdb" bus="usb"/></disk>
+<interface type="network"><mac address="52:54:00:00:00:01"/><source network="default"/></interface>
+</devices></domain>`)
+	if err := BootFirst(d, "sdb"); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]uint{}
+	for _, x := range d.Devices.Disks {
+		if x.Boot != nil {
+			got[x.Target.Dev] = x.Boot.Order
+		}
+	}
+	// stick first, then the old order: cdrom, then disks (minus the stick).
+	if got["sdb"] != 1 || got["sda"] != 2 || got["vda"] != 3 || d.Devices.Interfaces[0].Boot != nil || len(d.OS.BootDevices) != 0 {
+		t.Errorf("order = %v, nic %v, os %v", got, d.Devices.Interfaces[0].Boot, d.OS.BootDevices)
+	}
+	// Again on a per-device domain: vda moves to the front, the rest shift.
+	if err := BootFirst(d, "vda"); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range d.Devices.Disks {
+		want := map[string]uint{"vda": 1, "sdb": 2, "sda": 3}[x.Target.Dev]
+		if x.Boot == nil || x.Boot.Order != want {
+			t.Errorf("%s: %+v, want %d", x.Target.Dev, x.Boot, want)
+		}
+	}
+	if BootFirst(d, "nope") == nil {
+		t.Error("expected error for unknown target")
+	}
+}
+
+func TestDiskSelfContained(t *testing.T) {
+	d, err := DiskDevice(DiskSpec{Mode: "existing", Path: "/pool/a.qcow2", Format: "qcow2", Target: "vda", SelfContained: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _ := d.Marshal()
+	if !strings.Contains(x, "<backingStore></backingStore>") {
+		t.Fatalf("no empty backingStore:\n%s", x)
+	}
+	d, _ = DiskDevice(DiskSpec{Mode: "existing", Path: "/pool/a.qcow2", Format: "qcow2", Target: "vda"})
+	if x, _ := d.Marshal(); strings.Contains(x, "backingStore") {
+		t.Fatalf("admin disk got a backingStore:\n%s", x)
+	}
+}

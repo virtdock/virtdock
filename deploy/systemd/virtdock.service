@@ -1,0 +1,56 @@
+# virtdock as a system service. The .deb and .rpm packages install this file;
+# for the tarball, see "Linux host" in the README.
+#
+# It runs as the unprivileged user "virtdock". The packages add that user to
+# the libvirt group (for `uri: local`) and, on Debian and Ubuntu, to the
+# shadow group (for PAM password checks). For host power, firewall changes
+# and PAM on distributions without a shadow group, see root.conf.example in
+# virtdock.service.d/.
+[Unit]
+Description=virtdock - web UI for libvirt hosts
+Documentation=https://github.com/virtdock/virtdock
+After=network-online.target libvirtd.service virtqemud.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=virtdock
+Group=virtdock
+Environment=VIRTDOCK_CONFIG=/etc/virtdock/virtdock.yaml VIRTDOCK_DATA_DIR=/var/lib/virtdock
+ExecStart=/usr/bin/virtdock
+Restart=on-failure
+RestartSec=2s
+
+# /var/lib/virtdock, owned by the service user, mode 0700.
+StateDirectory=virtdock
+StateDirectoryMode=0700
+UMask=0077
+
+# Hardening. virtdock needs the network (SSH, OAuth, image downloads), the
+# libvirt socket and a pty for the host terminal, and nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

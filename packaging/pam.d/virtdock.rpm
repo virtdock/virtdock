@@ -1,0 +1,4 @@
+#%PAM-1.0
+# PAM configuration for virtdock (Fedora, RHEL and derivatives).
+auth       include      password-auth
+account    include      password-auth

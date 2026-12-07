@@ -1,0 +1,50 @@
+# virtdock configuration. config.example.yaml (in /usr/share/doc/virtdock)
+# documents every key. After changing this file:
+#   systemctl restart virtdock
+
+# Loopback only until sign-in and HTTPS are set up. To reach it from another
+# machine first: ssh -L 8080:127.0.0.1:8080 this-host
+listen: 127.0.0.1:8080
+dataDir: /var/lib/virtdock
+
+# HTTPS, required for password sign-in from anything but this host:
+# tls:
+#   selfSigned: true                 # or certFile / keyFile
+# Behind a reverse proxy that terminates HTTPS instead:
+# trustProxy: true
+# baseURL: https://virtdock.example.com
+
+nodes:
+  # This host, through the libvirt socket. The service user is in the libvirt
+  # group (if libvirt was installed before virtdock; otherwise run
+  # `usermod -aG libvirt virtdock` and restart).
+  - name: local
+    uri: local
+
+  # Other hosts over SSH, as the user in /var/lib/virtdock/.ssh:
+  # - name: hv2
+  #   uri: ssh://virtdock@hv2.lan
+
+ssh:
+  useSSHConfig: false
+  useAgent: false
+  identityFiles: [/var/lib/virtdock/.ssh/id_ed25519]
+  knownHostsFiles: [/var/lib/virtdock/.ssh/known_hosts]
+  acceptNewHostKeys: false
+
+auth:
+  local:
+    # Sign in with the accounts of this host (PAM service /etc/pam.d/virtdock).
+    mode: pam
+    pamService: virtdock
+    # Who may ask for access. Everyone else is turned away at sign-in.
+    allowedGroups: [libvirt, sudo, wheel]
+    # New users wait for an admin. The first admin is named here, or claims
+    # the role with the setup token in the journal:
+    #   journalctl -u virtdock | grep setupToken
+    # adminUsers: [your-login]
+    defaultRole: pending
+  sessionTTL: 12h
+
+  # OAuth / OIDC sign-in, see config.example.yaml:
+  # providers: []

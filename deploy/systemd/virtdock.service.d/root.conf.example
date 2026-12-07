@@ -1,0 +1,21 @@
+# Run virtdock as root. Copy to /etc/systemd/system/virtdock.service.d/root.conf
+# and run `systemctl daemon-reload && systemctl restart virtdock`.
+#
+# Only needed for what the unprivileged user cannot do on this host:
+#   * PAM sign-in where /etc/shadow is readable by root only (Fedora, RHEL)
+#   * restarting or shutting down this host, and changing its firewall
+#
+# Everything that runs as root is exposed to every admin in virtdock, and to
+# anyone who breaks into it. Prefer OAuth/OIDC sign-in and managing this host
+# over SSH as a dedicated user. Keep virtdock behind HTTPS (tls: in the config
+# or a reverse proxy).
+#
+# The rest of the hardening in virtdock.service stays: root here cannot write
+# outside /var/lib/virtdock and has only the capabilities below (reading
+# /etc/shadow for PAM, and the audit log entry pam_unix writes). Host power
+# and firewall changes go through systemd and firewalld over D-Bus, which
+# trust root without extra capabilities.
+[Service]
+User=root
+Group=root
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_AUDIT_WRITE

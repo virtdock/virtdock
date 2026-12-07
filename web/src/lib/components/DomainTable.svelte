@@ -1,0 +1,183 @@
+<script lang="ts" module>
+	import type { Domain, NodeSummary } from '../api';
+	export interface DomainRow {
+		node: NodeSummary;
+		dom: Domain;
+	}
+</script>
+
+<script lang="ts">
+	import { api } from '../api';
+	import { bytes, pct } from '../format';
+	import { session } from '../stores/session.svelte';
+	import { attempt } from '../stores/toast.svelte';
+	import DataTable, { type Column } from './DataTable.svelte';
+	import Dialog from './Dialog.svelte';
+	import Icon from './Icon.svelte';
+	import MigrateDialog from './MigrateDialog.svelte';
+	import StatusBadge from './StatusBadge.svelte';
+
+	let {
+		rows,
+		showNode = false,
+		onChange = () => {}
+	}: { rows: DomainRow[]; showNode?: boolean; onChange?: () => void } = $props();
+
+	const stateRank: Record<string, number> = { running: 0, paused: 1, shutdown: 2, shutoff: 3 };
+	const columns: Column<DomainRow>[] = $derived([
+		{ key: 'name', label: 'Name', primary: true, sort: (r) => r.dom.name.toLowerCase() },
+		...(showNode ? [{ key: 'node', label: 'Node', sort: (r: DomainRow) => r.node.name }] : []),
+		{ key: 'state', label: 'State', sort: (r) => stateRank[r.dom.state] ?? 9 },
+		{ key: 'cpu', label: 'CPU', align: 'right', sort: (r) => r.dom.cpuPercent },
+		{ key: 'vcpus', label: 'vCPUs', align: 'right', sort: (r) => r.dom.vcpus },
+		{ key: 'mem', label: 'Memory', align: 'right', sort: (r) => r.dom.memoryBytes },
+		{ key: 'actions', label: 'Actions', actions: true }
+	]);
+
+	interface Action {
+		id: string;
+		label: string;
+		icon: string;
+		danger?: boolean;
+		confirm?: string;
+	}
+	const actionsFor = (d: Domain): Action[] => {
+		switch (d.state) {
+			case 'shutoff':
+			case 'crashed':
+				return [{ id: 'start', label: 'Start', icon: 'play' }];
+			case 'running':
+				return [
+					{ id: 'shutdown', label: 'Shut down', icon: 'power' },
+					{ id: 'reboot', label: 'Reboot', icon: 'reboot' },
+					{ id: 'suspend', label: 'Pause', icon: 'pause' },
+					{ id: 'migrate', label: 'Migrate', icon: 'migrate' },
+					{ id: 'forceoff', label: 'Force off', icon: 'forceoff', danger: true, confirm: 'This is like pulling the power cord. Unsaved data in the VM may be lost.' }
+				];
+			case 'paused':
+			case 'pmsuspended':
+				return [
+					{ id: 'resume', label: 'Resume', icon: 'play' },
+					{ id: 'forceoff', label: 'Force off', icon: 'forceoff', danger: true, confirm: 'This is like pulling the power cord.' }
+				];
+			default:
+				return [{ id: 'forceoff', label: 'Force off', icon: 'forceoff', danger: true, confirm: 'Force the VM off?' }];
+		}
+	};
+
+	let busy = $state<Record<string, boolean>>({});
+	let confirmOpen = $state(false);
+	let pending = $state<{ row: DomainRow; action: Action } | null>(null);
+
+	async function run(row: DomainRow, action: Action) {
+		if (action.id === 'migrate') return openMigrate(row);
+		if (action.confirm && !confirmOpen) {
+			pending = { row, action };
+			confirmOpen = true;
+			return;
+		}
+		confirmOpen = false;
+		const k = `${row.node.id}/${row.dom.name}`;
+		busy[k] = true;
+		await attempt(() => api.domainAction(row.node.id, row.dom.name, action.id), `${action.label}: ${row.dom.name}`);
+		busy[k] = false;
+		onChange();
+	}
+
+	// ---- migration ----
+	let migOpen = $state(false);
+	let migRow = $state<DomainRow | null>(null);
+	function openMigrate(row: DomainRow) {
+		migRow = row;
+		migOpen = true;
+	}
+</script>
+
+<DataTable {rows} {columns} key={(r) => `${r.node.id}/${r.dom.uuid}`} search={(r) => `${r.dom.name} ${r.node.name} ${r.dom.state}`} caption="Virtual machines" empty="No virtual machines.">
+	{#snippet cell(r, c)}
+		{#if c.key === 'name'}
+			<a class="vm-name" href="/nodes/{encodeURIComponent(r.node.id)}/vms/{encodeURIComponent(r.dom.name)}">{r.dom.name}</a>
+			{#if r.dom.autostart}<span class="badge" title="Starts with the host">autostart</span>{/if}
+			{#if !r.dom.persistent}<span class="badge" title="Disappears when shut off">transient</span>{/if}
+		{:else if c.key === 'node'}
+			<a href="/nodes/{r.node.id}">{r.node.name}</a>
+		{:else if c.key === 'state'}
+			<StatusBadge status={r.dom.state} />
+		{:else if c.key === 'cpu'}
+			<span class="num">{r.dom.state === 'running' ? pct(r.dom.cpuPercent) : '–'}</span>
+		{:else if c.key === 'vcpus'}
+			<span class="num">{r.dom.vcpus}</span>
+		{:else if c.key === 'mem'}
+			<span class="num">{bytes(r.dom.memoryBytes, 0)}</span>
+		{:else if c.key === 'actions'}
+			<div class="acts">
+				{#each session.can('operator') ? actionsFor(r.dom) : [] as a (a.id)}
+					<button
+						class="btn sm"
+						class:danger={a.danger}
+						title={a.label}
+						disabled={busy[`${r.node.id}/${r.dom.name}`] || (a.id === 'migrate' && r.node.status !== 'online')}
+						onclick={() => run(r, a)}
+					>
+						<Icon name={a.icon} size={15} />
+						<span class="act-label">{a.label}</span>
+					</button>
+				{/each}
+			</div>
+		{/if}
+	{/snippet}
+</DataTable>
+
+<Dialog bind:open={confirmOpen} title="{pending?.action.label} {pending?.row.dom.name}?">
+	<p style="margin:0">{pending?.action.confirm}</p>
+	{#snippet footer()}
+		<button class="btn" onclick={() => (confirmOpen = false)}>Cancel</button>
+		<button class="btn danger solid" onclick={() => pending && run(pending.row, pending.action)}>{pending?.action.label}</button>
+	{/snippet}
+</Dialog>
+
+{#if migRow}
+	<MigrateDialog bind:open={migOpen} node={migRow.node} name={migRow.dom.name} domState={migRow.dom.state} />
+{/if}
+
+<style>
+	.vm-name {
+		font-weight: 600;
+		margin-right: 0.35rem;
+	}
+	.num {
+		font-variant-numeric: tabular-nums;
+	}
+	.acts {
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 0.3rem;
+		justify-content: flex-end;
+	}
+	/* Icon-only buttons in the wide table; labels in the stacked layout. */
+	.act-label {
+		display: none;
+	}
+	.acts .btn {
+		width: 1.875rem;
+		padding: 0;
+	}
+	@media (pointer: coarse) {
+		.acts .btn {
+			width: 2.5rem;
+		}
+	}
+	@container (max-width: 640px) {
+		.acts {
+			justify-content: flex-start;
+		}
+		.acts .btn {
+			width: auto;
+			padding: 0.2rem 0.6rem;
+		}
+		.act-label {
+			display: inline;
+		}
+	}
+
+</style>

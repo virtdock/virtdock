@@ -1,0 +1,120 @@
+# Kitchen sink for `make helm-lint` and `make helm-template` (chart-testing picks
+# up ci/*-values.yaml by the same convention). Not a sensible install: it turns
+# on nearly everything at once so every template branch renders. The
+# alternatives that cannot be on at the same time are in
+# existing-secrets-values.yaml. Every credential below is a placeholder.
+
+image:
+  tag: "1.2.3"
+  pullPolicy: Always
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+podAnnotations:
+  example.com/scrape: "false"
+podLabels:
+  team: platform
+
+priorityClassName: high-priority
+
+config:
+  pollInterval: 10s
+  nodes:
+    - name: hv1
+      uri: ssh://virtdock@hv1.example.com
+      labels:
+        rack: a
+    - name: demo
+      uri: mock://demo
+  ssh:
+    acceptNewHostKeys: true
+  auth:
+    sessionTTL: 24h
+    providers:
+      - id: keycloak
+        type: oidc
+        name: Keycloak
+        issuer: https://sso.example.com/realms/main
+        clientID: virtdock
+        clientSecret: ${KEYCLOAK_CLIENT_SECRET}
+        allowedGroups: [virtdock-admins]
+      - type: github
+        clientID: placeholder-github-client-id
+        clientSecret: ${GITHUB_CLIENT_SECRET}
+        allowedUsers: [octocat]
+
+ssh:
+  # A placeholder, not a key.
+  privateKey: placeholder-not-a-key
+  knownHosts: "hv1.example.com ssh-ed25519 AAAAplaceholder"
+
+service:
+  type: NodePort
+  nodePort: 30080
+  annotations:
+    example.com/internal: "true"
+
+httpRoute:
+  enabled: true
+  annotations:
+    example.com/route: "true"
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  hostnames:
+    - virtdock.example.com
+    - virtdock.internal.example.com
+  timeouts:
+    request: "0s"
+
+persistence:
+  enabled: true
+  storageClass: "-"
+  size: 1Gi
+  annotations:
+    example.com/backup: "daily"
+  keep: true
+
+extraEnv:
+  - name: KEYCLOAK_CLIENT_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: virtdock-oauth
+        key: keycloak
+  - name: GITHUB_CLIENT_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: virtdock-oauth
+        key: github
+extraEnvFrom:
+  - configMapRef:
+      name: virtdock-extra
+      optional: true
+
+extraVolumes:
+  - name: corporate-ca
+    configMap:
+      name: corporate-ca
+extraVolumeMounts:
+  - name: corporate-ca
+    mountPath: /etc/ssl/certs/corporate-ca.crt
+    subPath: ca.crt
+    readOnly: true
+
+nodeSelector:
+  kubernetes.io/os: linux
+tolerations:
+  - key: dedicated
+    operator: Equal
+    value: tools
+    effect: NoSchedule
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 50
+        preference:
+          matchExpressions:
+            - key: node-role.example.com/tools
+              operator: Exists

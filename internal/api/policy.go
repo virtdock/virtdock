@@ -1,0 +1,144 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/virtdock/virtdock/internal/auth"
+	"github.com/virtdock/virtdock/internal/hv"
+	"github.com/virtdock/virtdock/internal/virt"
+)
+
+// Who may call what. Reads need viewer, changes need operator, and the routes
+// below need admin: everything that reaches beyond the VMs to the host
+// itself, because each of them is as good as root on that host.
+//
+// Handlers check one more thing: operators may only use disk images and ISOs
+// that are volumes in a storage pool (checkHostPaths), not arbitrary host
+// files or devices.
+var adminRoutes = map[string]bool{
+	// Nodes: adding one makes virtdock connect wherever it is told.
+	"POST /api/nodes":        true,
+	"DELETE /api/nodes/{id}": true,
+	// The host itself.
+	"POST /api/nodes/{id}/power":   true,
+	"GET /api/nodes/{id}/terminal": true,
+	// The host journal: every unit's messages, including other services'
+	// secrets and virtdock's own setup token.
+	"GET /api/nodes/{id}/logs":      true,
+	"POST /api/nodes/{id}/firewall": true,
+	// Host networking and storage definitions.
+	"POST /api/nodes/{id}/networks":                true,
+	"POST /api/nodes/{id}/networks/{net}/{action}": true,
+	"POST /api/nodes/{id}/pools":                   true,
+	"POST /api/nodes/{id}/pools/{pool}/{action}":   true,
+	// Raw domain XML can point a VM at any host file or device.
+	"PUT /api/nodes/{id}/domains/{name}/xml": true,
+	// Host directories and devices handed to a VM.
+	"POST /api/nodes/{id}/domains/{name}/filesystems":         true,
+	"DELETE /api/nodes/{id}/domains/{name}/filesystems/{tag}": true,
+	"POST /api/nodes/{id}/domains/{name}/hostdevs":            true,
+	"DELETE /api/nodes/{id}/domains/{name}/hostdevs/{dev}":    true,
+}
+
+// Reads that are more than looking: interactive consoles, and the domain
+// XML, which can hold console passwords.
+var operatorReads = map[string]bool{
+	"GET /api/nodes/{id}/domains/{name}/vnc":    true,
+	"GET /api/nodes/{id}/domains/{name}/serial": true,
+	"GET /api/nodes/{id}/domains/{name}/xml":    true,
+}
+
+// requiredRole is the least role that may call a route.
+func requiredRole(pattern string) auth.Role {
+	switch {
+	case adminRoutes[pattern]:
+		return auth.RoleAdmin
+	case operatorReads[pattern]:
+		return auth.RoleOperator
+	}
+	method, _, _ := strings.Cut(pattern, " ")
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return auth.RoleViewer
+	}
+	return auth.RoleOperator
+}
+
+// authorize enforces requiredRole. The auth middleware in front of it has
+// already turned away anonymous and pending users; /api/auth/ and
+// /api/users check their own permissions.
+func authorize(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		path := r.URL.Path
+		if !strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/api/auth/") ||
+			strings.HasPrefix(path, "/api/users") || path == "/api/healthz" || pattern == "/api/" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		need := requiredRole(pattern)
+		if !auth.RoleFrom(r.Context()).AtLeast(need) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": fmt.Sprintf("this needs the %s role", need)})
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+var errHostPath = errors.New("only admins may use files outside the storage pools; upload or download the image into a pool first")
+
+// checkHostPaths lets admins use any host path, and everyone else only
+// volumes that libvirt knows in a storage pool. Empty paths are skipped.
+func checkHostPaths(ctx context.Context, r *http.Request, x hv.ExtDriver, paths ...string) error {
+	if auth.RoleFrom(r.Context()).AtLeast(auth.RoleAdmin) {
+		return nil
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if _, _, err := x.VolumeByPath(ctx, p); err != nil {
+			return fmt.Errorf("%s: %w", p, errHostPath)
+		}
+	}
+	return nil
+}
+
+// confineDisk limits what a disk added by a non-admin can reach: only raw
+// and qcow2 images, and no backing chain from the image header (a qcow2
+// whose header names /dev/sda as its backing file would otherwise show the
+// host's disk to the VM).
+func confineDisk(r *http.Request, d *virt.DiskSpec) error {
+	if isAdmin(r) || d.Mode == "cdrom" {
+		return nil
+	}
+	switch d.Format {
+	case "", "raw", "qcow2":
+	default:
+		return fmt.Errorf("disk format %s: %w", d.Format, errors.New("only admins may use disk formats other than raw and qcow2"))
+	}
+	d.SelfContained = true
+	return nil
+}
+
+// checkNIC lets non-admins connect VMs to libvirt networks only. A bridge
+// or a host interface (macvtap) puts the VM on whatever network the host
+// is on, the management network included; an admin who wants operators to
+// use a bridge defines a libvirt network for it (forward mode="bridge").
+func checkNIC(r *http.Request, n virt.NICSpec) error {
+	if isAdmin(r) || n.Type == "" || n.Type == "network" {
+		return nil
+	}
+	return fmt.Errorf("%s interface: only admins may connect a VM to a host bridge or interface directly; use a libvirt network", n.Type)
+}
+
+func forbid(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+}
+
+// isAdmin reports whether the signed-in user is an admin.
+func isAdmin(r *http.Request) bool { return auth.RoleFrom(r.Context()).AtLeast(auth.RoleAdmin) }

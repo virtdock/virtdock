@@ -1,0 +1,13 @@
+web/node_modules
+web/.svelte-kit
+web/build
+bin
+dist
+.git
+/virtdock.yaml
+.data
+coverage.out
+coverage.html
+.github
+charts
+/config.yaml

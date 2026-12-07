@@ -1,0 +1,44 @@
+# virtdock config for the Docker Compose setup (compose.yaml in the repository
+# root). config.example.yaml documents every key.
+
+# Inside the container; compose.yaml publishes it on 127.0.0.1:8080 only.
+listen: ":8080"
+dataDir: /data
+
+# Two demo nodes with simulated VMs and metrics, so the UI has something to
+# show without a libvirt host. Remove them once you add real nodes -- in the
+# UI (Nodes -> Add node) or here.
+nodes:
+  - name: alpha
+    uri: mock://alpha
+  - name: beta
+    uri: mock://beta
+  # A real host over SSH. The key comes from deploy/compose/ssh/ (see the
+  # README); the user needs access to libvirt on the host (the libvirt group).
+  # - name: hv1
+  #   uri: ssh://virtdock@hv1.lan
+  # The host running Docker, through the libvirt socket mounted in
+  # compose.yaml (Linux only).
+  # - name: local
+  #   uri: unix:///var/run/libvirt/libvirt-sock
+
+ssh:
+  useSSHConfig: false
+  useAgent: false
+  # A missing file is skipped, so this can stay even without a key.
+  identityFiles: [/etc/virtdock/ssh/id_ed25519]
+  knownHostsFiles: [/etc/virtdock/ssh/known_hosts]
+  # Trust a host's key the first time it is seen and remember it in
+  # /data/known_hosts. Changed keys are still rejected.
+  acceptNewHostKeys: true
+
+auth:
+  local:
+    # No sign-in: everyone who reaches the port is let in. That is why
+    # compose.yaml binds to 127.0.0.1. To expose virtdock, configure an OAuth
+    # or OIDC provider instead (see config.example.yaml) and set mode: disabled.
+    # Without sign-in, virtdock only answers requests for IP addresses,
+    # localhost and the baseURL / tls.hosts names, so a web page cannot
+    # reach it through a DNS name rebound to 127.0.0.1.
+    mode: none
+    allowInsecure: true

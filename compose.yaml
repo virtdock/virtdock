@@ -1,0 +1,43 @@
+# virtdock with Docker Compose.
+#
+#   docker compose up -d          # the released image
+#   make compose-up               # or built from this checkout
+#
+# Then open http://127.0.0.1:8080. The config is deploy/compose/virtdock.yaml:
+# two demo nodes with simulated data and no sign-in, reachable from this
+# machine only. The README's "Docker Compose" section covers real nodes.
+name: virtdock
+
+services:
+  virtdock:
+    # VIRTDOCK_VERSION pins a release, e.g. VIRTDOCK_VERSION=1.2.3.
+    image: ghcr.io/virtdock/virtdock:${VIRTDOCK_VERSION:-latest}
+    build:
+      context: .
+      args:
+        VERSION: ${VIRTDOCK_VERSION:-dev}
+    command: ["--config", "/etc/virtdock/virtdock.yaml"]
+    ports:
+      # Loopback only: the demo config lets everyone in.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./deploy/compose/virtdock.yaml:/etc/virtdock/virtdock.yaml:ro
+      # Optional: id_ed25519 (and known_hosts) for ssh:// nodes.
+      - ./deploy/compose/ssh:/etc/virtdock/ssh:ro
+      # Nodes added in the UI, the session key and trusted host keys.
+      - data:/data
+      # Linux: manage the libvirt on this host. The socket's group (often
+      # libvirt) has to be added; find its id with: stat -c %g /var/run/libvirt/libvirt-sock
+      # - /var/run/libvirt/libvirt-sock:/var/run/libvirt/libvirt-sock
+    # group_add: ["<gid of the libvirt socket>"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:

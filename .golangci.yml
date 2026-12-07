@@ -1,0 +1,36 @@
+version: "2"
+
+# The standard linters (errcheck, govet, ineffassign, staticcheck, unused)
+# plus a few that catch real bugs in this kind of code: unclosed HTTP bodies,
+# errors compared with == instead of errors.Is, and misspellings in messages
+# users read.
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - misspell
+  settings:
+    errcheck:
+      # Tearing down a connection, session or reader on the way out (often
+      # after another error) leaves nothing to do with a second error.
+      # Closes that commit data, such as writing a file, are still checked.
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (net.Conn).Close
+        - (*io.PipeWriter).Close
+        - (*compress/gzip.Reader).Close
+        - (*github.com/coder/websocket.Conn).Close
+        - (*github.com/coder/websocket.Conn).CloseNow
+        - (golang.org/x/crypto/ssh.Conn).Close
+        - (*golang.org/x/crypto/ssh.Client).Close
+        - (*golang.org/x/crypto/ssh.Session).Close
+        - (*github.com/digitalocean/go-libvirt.Libvirt).Disconnect
+        - (*github.com/msteinert/pam/v2.Transaction).End
+        - (github.com/virtdock/virtdock/internal/transport.Transport).Close
+        - (github.com/virtdock/virtdock/internal/hv.Driver).Close
+
+# Formatting is part of `make lint` too, so an unformatted file fails locally.
+formatters:
+  enable:
+    - gofmt

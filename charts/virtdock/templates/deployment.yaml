@@ -1,0 +1,151 @@
+{{- $fullname := include "virtdock.fullname" . -}}
+{{- $hasSSH := include "virtdock.hasSSH" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "virtdock.labels" . | nindent 4 }}
+spec:
+  # Always exactly one: node connections, metric history, jobs and consoles
+  # live in the server's memory.
+  replicas: 1
+  # The old pod has to be gone before the new one starts, so there are never
+  # two and a ReadWriteOnce volume is free to attach.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "virtdock.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # Rolls the pod when the config or the chart's SSH Secret changes.
+        # Secrets referenced by name are not tracked; restart the Deployment
+        # after changing one of those.
+        checksum/secrets: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "virtdock.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # virtdock talks to libvirt, not to Kubernetes.
+      automountServiceAccountToken: false
+      # Service links would inject VIRTDOCK_SERVICE_HOST, VIRTDOCK_PORT and so
+      # on for a Service named virtdock -- the same prefix as virtdock's own
+      # settings.
+      enableServiceLinks: false
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: virtdock
+          image: {{ include "virtdock.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --config=/etc/virtdock/virtdock.yaml
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: VIRTDOCK_LISTEN
+              value: ":8080"
+            - name: VIRTDOCK_DATA_DIR
+              value: /data
+            # No real home directory in the image.
+            - name: HOME
+              value: /data
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/virtdock/virtdock.yaml
+              subPath: virtdock.yaml
+              readOnly: true
+            - name: data
+              mountPath: /data
+            # The root filesystem is read-only.
+            - name: tmp
+              mountPath: /tmp
+            {{- if $hasSSH }}
+            - name: ssh
+              mountPath: /etc/virtdock/ssh
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config
+          secret:
+            secretName: {{ include "virtdock.configSecretName" . }}
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default $fullname }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if $hasSSH }}
+        - name: ssh
+          secret:
+            secretName: {{ include "virtdock.sshSecretName" . }}
+            # Readable by the pod's group (fsGroup) and nobody else.
+            defaultMode: 0440
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
