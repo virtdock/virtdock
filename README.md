@@ -5,7 +5,10 @@ consoles, storage, networking, and VM migration between hosts.
 
 > **Status:** early draft. Expect breaking changes.
 
-![What runs where: the browser talks to virtdock, which reaches each libvirt host over SSH, TCP or a local socket](docs/images/overview.excalidraw.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview.dark.svg">
+  <img alt="What runs where: the browser talks to virtdock, which reaches each libvirt host over SSH, TCP or a local socket" src="docs/images/overview.excalidraw.svg">
+</picture>
 
 virtdock is a single Go binary with the web UI built in. It talks to libvirtd on each host over
 SSH (or TCP, or a local socket), so nothing needs to be installed on the hosts beyond libvirt
@@ -135,7 +138,10 @@ refused.
 
 ## Architecture
 
-![Code architecture: the SvelteKit UI on top of internal/api, internal/node, the hv driver and the transports](docs/images/architecture.excalidraw.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture.dark.svg">
+  <img alt="Code architecture: the SvelteKit UI on top of internal/api, internal/node, the hv driver and the transports" src="docs/images/architecture.excalidraw.svg">
+</picture>
 
 How the layers divide the work, from the browser down:
 
@@ -156,14 +162,19 @@ How the layers divide the work, from the browser down:
 - **`internal/transport`**: how a host is reached: SSH, a unix socket, TCP or mock. Over SSH, one
   connection carries libvirt RPC, shell commands, terminals and the VNC tunnel.
 
-![Data flow: actions go from the browser down to libvirtd; results come back as events over SSE](docs/images/dataflow.excalidraw.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dataflow.dark.svg">
+  <img alt="Data flow: actions go from the browser down to libvirtd; results come back as events over SSE" src="docs/images/dataflow.excalidraw.svg">
+</picture>
 
 Actions and updates travel separately. An action, such as starting a VM, is a POST that goes down
 the stack to libvirtd. The result comes back as a libvirt event that is streamed to **every** open
 browser, so all users see the same state.
 
 The diagrams are `.excalidraw.svg` files with the drawing embedded: open them in
-[excalidraw.com](https://excalidraw.com) or the VS Code Excalidraw extension to edit them. The
+[excalidraw.com](https://excalidraw.com) or the VS Code Excalidraw extension to edit them.
+Afterwards run `node docs/images/theme.mjs`, which makes them transparent and writes the
+`.dark.svg` variants that GitHub shows in dark mode. The
 API is listed in [docs/api.md](docs/api.md), which also covers plugins.
 
 ## Development
