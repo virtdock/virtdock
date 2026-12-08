@@ -22,13 +22,16 @@ commands (logs, firewall, power), terminals and the tunnel to VNC consoles.
   `ssh.acceptNewHostKeys: true` (trust on first use).
 - Auth uses ssh-agent plus `~/.ssh/id_*`. Passphrase-protected keys must be loaded in the agent.
 - `ProxyJump` from `~/.ssh/config` is supported.
-- Host restart / shutdown runs `systemctl reboot|poweroff`: as root, or via passwordless `sudo`.
+- Host restart / shutdown runs `systemctl reboot|poweroff`: as root, or via passwordless `sudo`
+  (`youruser ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff`).
 - The logs view reads `journalctl`; the user needs to be in `systemd-journal` (or `adm`) to see
   system logs.
 - The serial console runs `virsh console` on the node (package `libvirt-clients` / `libvirt-client`).
-- The firewall tab uses `firewall-cmd`. Reading and changing rules needs root or passwordless
-  `sudo` for `firewall-cmd`, for example a sudoers line like
-  `youruser ALL=(root) NOPASSWD: /usr/bin/firewall-cmd`.
+- The firewall tab uses `firewall-cmd`. Over SSH, polkit refuses even read-only queries from
+  users other than root ("Authorization failed"), so reading and changing rules needs root or
+  passwordless `sudo` for `firewall-cmd`. A rule limited to that command is enough:
+  `youruser ALL=(root) NOPASSWD: /usr/bin/firewall-cmd`. The tab shows the exact line for the
+  node when it is missing.
 - The host interface list uses `ip -j addr` (iproute2).
 - Optional features are only offered when the host supports them (read from libvirt's domain
   capabilities):

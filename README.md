@@ -3,7 +3,8 @@
 A web UI for libvirt / KVM hosts. One dashboard for all your hypervisors: live metrics, VM
 consoles, storage, networking, and VM migration between hosts.
 
-> **Status:** early draft. Expect breaking changes.
+> **Status:** early draft. Expect breaking changes. Before you point it at production hosts, read
+> [What virtdock runs on your hosts](#what-virtdock-runs-on-your-hosts).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview.dark.svg">
@@ -135,6 +136,42 @@ pool on the host's own volume group). To let operators put VMs on a host bridge,
 libvirt network for it (`<forward mode="bridge"/>`). Images that operators attach can't use a
 qcow2 backing file, and imports of qcow2 images with a backing or external data file are
 refused.
+
+## What virtdock runs on your hosts
+
+Almost everything goes through the libvirt API. virtdock runs these commands on a host, over
+the node's SSH connection or locally for the local node, as the SSH user (the user running
+virtdock, for the local node):
+
+| Command | Why | Who can trigger it | Privileges |
+|---|---|---|---|
+| `virt-ssh-helper` or `nc -U` on the libvirt socket | Reach libvirt when `sshd` doesn't allow socket forwarding | anyone viewing the host | `libvirt` group |
+| `cat /proc/loadavg /proc/uptime /proc/net/dev` | Host metrics | anyone viewing the host | none |
+| `ip -j -d addr show` | List host interfaces | anyone viewing the host | none |
+| `journalctl --no-pager -q -o json -n N [-p P] [-u UNIT]` | Logs tab | admin | `systemd-journal` or `adm` for system logs |
+| `virsh -c URI console --force VM` | VM serial console | operator | `libvirt` group |
+| `firewall-cmd` (`--state`, `--list-all`, `--add/remove-service/port`, with and without `--permanent`) | Firewall tab | read: anyone viewing the host; change: admin | root or passwordless sudo for `firewall-cmd` |
+| `systemctl reboot` / `systemctl poweroff` | Host power | admin | root or passwordless sudo for `systemctl` |
+| a login shell | Host terminal | admin | whatever the SSH user has |
+
+- virtdock never asks for or stores a sudo password. A privileged command runs directly when
+  the SSH user is root, through `sudo -n` when sudo allows that exact command, and otherwise as
+  the SSH user, which firewalld and systemd then refuse. Grant only what you use, for example:
+
+  ```
+  # /etc/sudoers.d/virtdock
+  ops ALL=(root) NOPASSWD: /usr/bin/firewall-cmd, /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff
+  ```
+
+- Commands are fixed strings. The values a user can put in them (zone, service, port, unit,
+  line count, VM name) are checked against strict patterns or quoted, and libvirt URIs that
+  would make libvirtd run a program (`command=`, `netcat=`) are rejected.
+- The **host terminal** is a full shell as the SSH user. Anyone who is admin in virtdock can do
+  everything that user can. Use a dedicated SSH user that is only in the `libvirt` group (plus
+  the sudoers rule above if you want firewall and power), not root.
+- The packaged systemd service runs with `NoNewPrivileges=yes`, so sudo can't work for the
+  **local** node. Manage that host over SSH as a dedicated user, or use
+  [root.conf.example](deploy/systemd/virtdock.service.d/root.conf.example).
 
 ## Architecture
 

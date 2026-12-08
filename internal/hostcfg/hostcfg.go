@@ -14,11 +14,28 @@ import (
 	"github.com/virtdock/virtdock/internal/transport"
 )
 
-// asRoot wraps a command so it runs as root when possible: directly when
-// the session is root, through passwordless sudo otherwise, falling back
-// to the unprivileged user (enough for read-only queries via polkit).
-func asRoot(cmd string) string {
-	return fmt.Sprintf(`if [ "$(id -u)" = 0 ]; then %[1]s; elif sudo -n true 2>/dev/null; then sudo -n %[1]s; else %[1]s; fi`, cmd)
+// fwPrelude defines a shell function fw that runs firewall-cmd as root when
+// possible: directly when the session is root, through passwordless sudo
+// when sudo allows firewall-cmd, and as the SSH user otherwise. The sudo
+// probe asks for firewall-cmd itself (not `sudo -n true`), so a sudoers
+// rule limited to firewall-cmd is enough. It prints @WRITABLE when fw runs
+// as root, and @USER / @PATH so error messages can name the sudoers rule.
+const fwPrelude = `command -v firewall-cmd >/dev/null 2>&1 || { echo "@NOFW"; exit 0; }
+echo "@USER $(id -un)"; echo "@PATH $(command -v firewall-cmd)"
+if [ "$(id -u)" = 0 ]; then fw() { firewall-cmd "$@"; }; echo "@WRITABLE"
+elif sudo -n firewall-cmd --version >/dev/null 2>&1; then fw() { sudo -n firewall-cmd "$@"; }; echo "@WRITABLE"
+else fw() { firewall-cmd "$@"; }; fi
+`
+
+// sudoersHint is the narrowest rule that lets virtdock manage firewalld.
+func sudoersHint(user, path string) string {
+	if user == "" {
+		user = "<ssh-user>"
+	}
+	if path == "" {
+		path = "/usr/bin/firewall-cmd"
+	}
+	return fmt.Sprintf("%s ALL=(root) NOPASSWD: %s", user, path)
 }
 
 // ---- Host interfaces ----
@@ -113,10 +130,7 @@ type Firewall struct {
 	Services []string `json:"services"` // known service names
 }
 
-const fwScript = `fw() { %s; }
-command -v firewall-cmd >/dev/null 2>&1 || { echo "@NOFW"; exit 0; }
-if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then echo "@WRITABLE"; fi
-st=$(fw --state 2>&1); echo "@STATE $st"
+const fwScript = fwPrelude + `st=$(fw --state 2>&1); echo "@STATE $st"
 [ "$st" = running ] || exit 0
 echo "@DEFAULT $(fw --get-default-zone)"
 echo "@SERVICES $(fw --get-services)"
@@ -126,11 +140,11 @@ done`
 
 func GetFirewall(ctx context.Context, t transport.Transport) (Firewall, error) {
 	fw := Firewall{Backend: "none", Zones: []Zone{}, Services: []string{}}
-	out, err := t.Exec(ctx, fmt.Sprintf(fwScript, asRoot(`firewall-cmd "$@"`)))
+	out, err := t.Exec(ctx, fwScript)
 	if err != nil {
 		return fw, fmt.Errorf("firewall query: %w", err)
 	}
-	var def string
+	var def, user, path string
 	var cur *Zone
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
@@ -142,11 +156,21 @@ func GetFirewall(ctx context.Context, t transport.Transport) (Firewall, error) {
 			return fw, nil
 		case line == "@WRITABLE":
 			fw.Writable = true
+		case strings.HasPrefix(line, "@USER "):
+			user = strings.TrimPrefix(line, "@USER ")
+		case strings.HasPrefix(line, "@PATH "):
+			path = strings.TrimPrefix(line, "@PATH ")
 		case strings.HasPrefix(line, "@STATE "):
 			fw.Backend = "firewalld"
 			st := strings.TrimPrefix(line, "@STATE ")
 			fw.Running = st == "running"
-			if !fw.Running {
+			switch {
+			case fw.Running:
+			case !fw.Writable && isAuthError(st):
+				// polkit only lets active local sessions query firewalld;
+				// an SSH session needs root.
+				fw.Message = fmt.Sprintf("firewalld refused the SSH user %q (%s). virtdock needs root or passwordless sudo for firewall-cmd, for example this sudoers rule: %s", user, st, sudoersHint(user, path))
+			default:
 				fw.Message = "firewalld: " + st
 			}
 		case strings.HasPrefix(line, "@DEFAULT "):
@@ -188,6 +212,11 @@ func GetFirewall(ctx context.Context, t transport.Transport) (Firewall, error) {
 	return fw, nil
 }
 
+func isAuthError(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "authorization failed") || strings.Contains(s, "not authorized") || strings.Contains(s, "access denied")
+}
+
 var (
 	zoneRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 	serviceRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]{1,64}$`)
@@ -223,9 +252,28 @@ func ChangeFirewall(ctx context.Context, t transport.Transport, c FirewallChange
 		return fmt.Errorf("kind must be service or port")
 	}
 	arg := fmt.Sprintf("--zone=%s --%s-%s=%s", c.Zone, c.Op, c.Kind, c.Value)
-	cmd := asRoot("firewall-cmd "+arg) + " && " + asRoot("firewall-cmd --permanent "+arg)
-	if out, err := t.Exec(ctx, cmd); err != nil {
-		return fmt.Errorf("firewall-cmd failed (needs root or passwordless sudo): %w %s", err, strings.TrimSpace(string(out)))
+	cmd := fwPrelude + "fw " + arg + " && fw --permanent " + arg
+	out, err := t.Exec(ctx, cmd)
+	if err != nil {
+		var user, path string
+		writable := false
+		for _, l := range strings.Split(string(out), "\n") {
+			switch {
+			case l == "@WRITABLE":
+				writable = true
+			case strings.HasPrefix(l, "@USER "):
+				user = strings.TrimPrefix(l, "@USER ")
+			case strings.HasPrefix(l, "@PATH "):
+				path = strings.TrimPrefix(l, "@PATH ")
+			}
+		}
+		if !writable {
+			return fmt.Errorf("firewall-cmd needs root or passwordless sudo, for example this sudoers rule: %s (%w)", sudoersHint(user, path), err)
+		}
+		return fmt.Errorf("firewall-cmd failed: %w", err)
+	}
+	if strings.Contains(string(out), "@NOFW") {
+		return fmt.Errorf("firewalld is not installed on this node")
 	}
 	return nil
 }
