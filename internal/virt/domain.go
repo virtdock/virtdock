@@ -4,6 +4,7 @@
 package virt
 
 import (
+	"encoding/xml"
 	"fmt"
 	"regexp"
 	"slices"
@@ -99,6 +100,7 @@ type DomainDetail struct {
 	Persistent  bool   `json:"persistent"`
 	Autostart   bool   `json:"autostart"`
 	OSInfo      string `json:"osinfo,omitempty"`
+	OSName      string `json:"osName,omitempty"` // set by virtdock's create wizard
 
 	Type       string   `json:"type"` // kvm, qemu
 	Arch       string   `json:"arch"`
@@ -140,6 +142,25 @@ func ParseDomain(x string) (*libvirtxml.Domain, error) {
 
 var osinfoRe = regexp.MustCompile(`os id="([^"]+)"`)
 
+// metadataOSName returns the name attribute of virtdock's <os> element in
+// a domain's <metadata>, whatever prefix libvirt serialised it with.
+func metadataOSName(meta string) string {
+	dec := xml.NewDecoder(strings.NewReader("<m>" + meta + "</m>"))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Space == virtdockNS && se.Name.Local == "os" {
+			for _, a := range se.Attr {
+				if a.Name.Local == "name" {
+					return a.Value
+				}
+			}
+		}
+	}
+}
+
 // Detail builds the API view of a domain definition.
 func Detail(d *libvirtxml.Domain) DomainDetail {
 	out := DomainDetail{
@@ -154,6 +175,7 @@ func Detail(d *libvirtxml.Domain) DomainDetail {
 		if m := osinfoRe.FindStringSubmatch(d.Metadata.XML); m != nil {
 			out.OSInfo = m[1]
 		}
+		out.OSName = metadataOSName(d.Metadata.XML)
 	}
 	if os := d.OS; os != nil {
 		if os.Type != nil {

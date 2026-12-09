@@ -3,6 +3,8 @@ package virt
 import (
 	"strings"
 	"testing"
+
+	"libvirt.org/go/libvirtxml"
 )
 
 var x86 = HostCaps{Arch: "x86_64", DomainType: "kvm", DefaultMachine: "q35", MaxVCPUs: 255, Firmwares: []string{"bios", "efi"}, SecureBoot: true, TPM: true}
@@ -162,5 +164,34 @@ func TestDiskSelfContained(t *testing.T) {
 	d, _ = DiskDevice(DiskSpec{Mode: "existing", Path: "/pool/a.qcow2", Format: "qcow2", Target: "vda"})
 	if x, _ := d.Marshal(); strings.Contains(x, "backingStore") {
 		t.Fatalf("admin disk got a backingStore:\n%s", x)
+	}
+}
+
+func TestOSNameMetadata(t *testing.T) {
+	plan, err := BuildDomain(CreateRequest{
+		Name: "deb", OSFamily: "linux", OSInfo: "http://libosinfo.org/linux/2024", OSName: `Debian & "friends"`,
+		VCPUs: 1, MemoryBytes: 1 << 30, Graphics: "vnc", Install: "none",
+	}, x86)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d libvirtxml.Domain
+	if err := d.Unmarshal(plan.XML); err != nil {
+		t.Fatal(err)
+	}
+	if got := Detail(&d); got.OSInfo != "http://libosinfo.org/linux/2024" || got.OSName != `Debian & "friends"` {
+		t.Errorf("osinfo=%q osName=%q", got.OSInfo, got.OSName)
+	}
+
+	// libvirt may serialise the element with another prefix; domains made
+	// by other tools have no virtdock element at all.
+	for meta, want := range map[string]string{
+		`<vd:os xmlns:vd="` + virtdockNS + `" name="Alpine"/>`:                                                                              "Alpine",
+		`<libosinfo:libosinfo xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0"><libosinfo:os id="x"/></libosinfo:libosinfo>`: "",
+		`<other:os xmlns:other="urn:x" name="Nope"/>`:                                                                                       "",
+	} {
+		if got := metadataOSName(meta); got != want {
+			t.Errorf("metadataOSName(%s) = %q, want %q", meta, got, want)
+		}
 	}
 }

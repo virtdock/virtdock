@@ -5,7 +5,8 @@ describe('osName', () => {
 	it('turns libosinfo ids into names', () => {
 		expect(osName('http://debian.org/debian/13')).toBe('Debian 13');
 		expect(osName('http://microsoft.com/win/11')).toBe('Windows 11');
-		expect(osName('http://archlinux.org/archlinux/rolling')).toBe('Archlinux rolling');
+		expect(osName('http://archlinux.org/archlinux/rolling')).toBe('Archlinux');
+		expect(osName('http://fedoraproject.org/fedora/unknown')).toBe('Fedora');
 	});
 	it('passes other values through', () => {
 		expect(osName(undefined)).toBe('');

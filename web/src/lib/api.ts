@@ -340,6 +340,8 @@ export interface VMConfig {
 	persistent: boolean;
 	autostart: boolean;
 	osinfo?: string;
+	/** OS name picked in virtdock's create wizard, if it made the VM. */
+	osName?: string;
 	type: string;
 	arch: string;
 	machine: string;
@@ -572,6 +574,7 @@ export interface CreateRequest {
 	title?: string;
 	description?: string;
 	osinfo?: string;
+	osName?: string;
 	osFamily: string;
 	machine?: string;
 	firmware: string;

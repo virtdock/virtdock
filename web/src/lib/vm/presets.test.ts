@@ -11,6 +11,13 @@ describe('OS presets', () => {
 			if (p.osinfo) expect(p.osinfo, p.id).toMatch(/^https?:\/\/\S+$/);
 		}
 	});
+	it('name distributions, not releases, so the list does not go stale', () => {
+		for (const p of presets.filter((p) => p.family === 'linux' || p.family === 'bsd')) {
+			expect(p.label, p.id).not.toMatch(/\d/);
+			// libosinfo ids for these must be versionless or generic.
+			if (p.osinfo) expect(p.osinfo, p.id).toMatch(/\/(unknown|rolling)$|^http:\/\/libosinfo\.org\/linux\//);
+		}
+	});
 	it('only ask for Secure Boot together with UEFI', () => {
 		for (const p of presets.filter((p) => p.secureBoot)) expect(p.efi, p.id).toBe(true);
 	});

@@ -19,6 +19,10 @@ type CreateRequest struct {
 	// (linux, windows, bsd, other) selects device defaults.
 	OSInfo   string `json:"osinfo,omitempty"`
 	OSFamily string `json:"osFamily"`
+	// OSName is the name picked in the wizard (e.g. "Debian"). It is kept
+	// in virtdock's own metadata because libosinfo ids are per version and
+	// most distributions have no versionless id.
+	OSName string `json:"osName,omitempty"`
 
 	Machine    string `json:"machine,omitempty"`
 	Firmware   string `json:"firmware"` // bios, efi
@@ -111,10 +115,8 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 	if d.Type == "" {
 		d.Type = "qemu"
 	}
-	if r.OSInfo != "" {
-		d.Metadata = &libvirtxml.DomainMetadata{XML: fmt.Sprintf(
-			`<libosinfo:libosinfo xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0"><libosinfo:os id="%s"/></libosinfo:libosinfo>`,
-			html.EscapeString(r.OSInfo))}
+	if meta := domainMetadata(r.OSInfo, r.OSName); meta != "" {
+		d.Metadata = &libvirtxml.DomainMetadata{XML: meta}
 	}
 
 	// CPU: passthrough with KVM; with emulation (TCG) use the maximum model.
@@ -491,4 +493,21 @@ func ApplySettings(d *libvirtxml.Domain, s Settings) error {
 		}
 	}
 	return nil
+}
+
+// virtdockNS is the XML namespace of virtdock's own domain metadata.
+const virtdockNS = "https://github.com/virtdock/virtdock/xmlns/domain/1.0"
+
+// domainMetadata returns the <metadata> content for a new domain: the
+// libosinfo id that libvirt tools understand, plus the OS name shown in
+// virtdock.
+func domainMetadata(osinfo, osName string) string {
+	var b strings.Builder
+	if osinfo != "" {
+		fmt.Fprintf(&b, `<libosinfo:libosinfo xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0"><libosinfo:os id="%s"/></libosinfo:libosinfo>`, html.EscapeString(osinfo))
+	}
+	if osName = strings.TrimSpace(osName); osName != "" {
+		fmt.Fprintf(&b, `<virtdock:os xmlns:virtdock="%s" name="%s"/>`, virtdockNS, html.EscapeString(osName))
+	}
+	return b.String()
 }

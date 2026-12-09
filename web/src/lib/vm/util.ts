@@ -39,7 +39,8 @@ export const osName = (id?: string) => {
 	if (!id) return '';
 	const m = id.match(/^https?:\/\/([^/]+)\/(.+)$/);
 	if (!m) return id;
-	const parts = m[2].split('/');
+	// Versionless ids end in "unknown" (fedora/unknown) or "rolling".
+	const parts = m[2].split('/').filter((p) => p !== 'unknown' && p !== 'rolling');
 	const name = parts[0].replace(/^win$/, 'Windows');
 	return `${name.charAt(0).toUpperCase()}${name.slice(1)} ${parts.slice(1).join(' ')}`.trim();
 };

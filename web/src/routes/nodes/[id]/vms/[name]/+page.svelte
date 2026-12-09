@@ -150,7 +150,7 @@
 			{#if vm}
 				<StatusBadge status={vm.state} />
 				{#if vm.title}<span class="muted mono">{name}</span>{/if}
-				{#if vm.osinfo}<span class="muted">· {osName(vm.osinfo)}</span>{/if}
+				{#if vm.osName || vm.osinfo}<span class="muted">· {vm.osName || osName(vm.osinfo)}</span>{/if}
 				{#if vm.autostart}<span class="badge">autostart</span>{/if}
 				{#if !vm.persistent}<span class="badge">transient</span>{/if}
 			{/if}

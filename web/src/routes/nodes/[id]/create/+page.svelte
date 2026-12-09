@@ -27,7 +27,7 @@
 	});
 
 	// ---- form state ----
-	let presetId = $state('debian13');
+	let presetId = $state('debian');
 	const preset = $derived(presets.find((p) => p.id === presetId) ?? presets[0]);
 	let name = $state('');
 	let title = $state('');
@@ -140,6 +140,7 @@
 		title: title || undefined,
 		description: description || undefined,
 		osinfo: preset.osinfo,
+		osName: (preset.name ?? preset.label) || undefined,
 		osFamily: preset.family,
 		machine,
 		firmware,

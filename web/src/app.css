@@ -332,6 +332,9 @@ pre,
 
 .field {
 	display: grid;
+	/* Keep rows at their natural height when a grid row stretches the
+	   field to match a taller neighbour (e.g. one with a hint below). */
+	align-content: start;
 	gap: 0.3rem;
 	margin-bottom: 0.9rem;
 }

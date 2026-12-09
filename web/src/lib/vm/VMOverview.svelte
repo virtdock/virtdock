@@ -41,7 +41,7 @@
 		<div class="card-header"><h2 class="card-title">System</h2><span class="spacer"></span><a class="btn sm ghost" href={tab('settings')}><Icon name="edit" size={14} /> Edit</a></div>
 		<dl class="info">
 			{#if vm.description}<dt>Description</dt><dd>{vm.description}</dd>{/if}
-			<dt>Operating system</dt><dd>{osName(vm.osinfo) || 'unknown'}</dd>
+			<dt>Operating system</dt><dd>{vm.osName || osName(vm.osinfo) || 'unknown'}</dd>
 			<dt>Hypervisor</dt><dd>{vm.type === 'kvm' ? 'KVM (hardware accelerated)' : vm.type === 'qemu' ? 'QEMU (emulated, slow)' : vm.type}</dd>
 			<dt>Machine</dt><dd class="mono">{vm.arch} · {vm.machine}</dd>
 			<dt>Firmware</dt>
