@@ -6,7 +6,7 @@
 #
 #   docker build --build-arg VERSION=1.2.3 -t virtdock .
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 FROM --platform=$BUILDPLATFORM node:26-alpine AS web
 WORKDIR /src/web
