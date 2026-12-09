@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/virtdock/virtdock/internal/transport"
@@ -130,30 +131,46 @@ type Firewall struct {
 	Services []string `json:"services"` // known service names
 }
 
-const fwScript = fwPrelude + `st=$(fw --state 2>&1); echo "@STATE $st"
+// fwScript lists the default zone and every active zone. It has to work
+// with every firewalld still in use (0.4 on EL7 to 2.x on Fedora), so it
+// relies only on the zone name being the first word of each unindented
+// --get-active-zones line: 2.x appends " (default)", older ones do not.
+// LC_ALL=C keeps firewall-cmd from translating the --list-all keys.
+const fwScript = fwPrelude + `export LC_ALL=C
+st=$(fw --state 2>&1); echo "@STATE $st"
 [ "$st" = running ] || exit 0
 echo "@DEFAULT $(fw --get-default-zone)"
 echo "@SERVICES $(fw --get-services)"
-for z in $( (fw --get-active-zones | grep -v '^[[:space:]]'; fw --get-default-zone) | sort -u); do
+for z in $( (fw --get-active-zones | grep -v '^[[:space:]]' | sed 's/[[:space:]].*//'; fw --get-default-zone) | sort -u); do
   echo "@ZONE $z"; fw --zone="$z" --list-all
 done`
 
 func GetFirewall(ctx context.Context, t transport.Transport) (Firewall, error) {
-	fw := Firewall{Backend: "none", Zones: []Zone{}, Services: []string{}}
 	out, err := t.Exec(ctx, fwScript)
 	if err != nil {
-		return fw, fmt.Errorf("firewall query: %w", err)
+		return Firewall{Backend: "none", Zones: []Zone{}, Services: []string{}}, fmt.Errorf("firewall query: %w", err)
 	}
+	return parseFirewall(out), nil
+}
+
+// parseFirewall reads the output of fwScript. It is lenient about the
+// firewall-cmd format: unknown keys are ignored, and every list is
+// de-duplicated because the UI keys on zone names and list values.
+func parseFirewall(out []byte) Firewall {
+	fw := Firewall{Backend: "none", Zones: []Zone{}, Services: []string{}}
 	var def, user, path string
 	var cur *Zone
+	seen := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
-		line := sc.Text()
+		line := strings.TrimRight(sc.Text(), "\r")
+		trimmed := strings.TrimSpace(line)
+		indented := trimmed != "" && line[0] != trimmed[0]
 		switch {
 		case line == "@NOFW":
 			fw.Message = "firewalld is not installed on this node"
-			return fw, nil
+			return fw
 		case line == "@WRITABLE":
 			fw.Writable = true
 		case strings.HasPrefix(line, "@USER "):
@@ -174,34 +191,51 @@ func GetFirewall(ctx context.Context, t transport.Transport) (Firewall, error) {
 				fw.Message = "firewalld: " + st
 			}
 		case strings.HasPrefix(line, "@DEFAULT "):
-			def = strings.TrimPrefix(line, "@DEFAULT ")
+			def = strings.TrimSpace(strings.TrimPrefix(line, "@DEFAULT "))
 		case strings.HasPrefix(line, "@SERVICES "):
-			fw.Services = strings.Fields(strings.TrimPrefix(line, "@SERVICES "))
+			fw.Services = uniqFields(strings.TrimPrefix(line, "@SERVICES "))
 		case strings.HasPrefix(line, "@ZONE "):
-			fw.Zones = append(fw.Zones, Zone{Name: strings.TrimPrefix(line, "@ZONE "), Interfaces: []string{}, Sources: []string{}, Services: []string{}, Ports: []string{}, RichRules: []string{}})
+			cur = nil
+			name := strings.TrimSpace(strings.TrimPrefix(line, "@ZONE "))
+			if name == "" || strings.ContainsAny(name, "() \t") || seen[name] {
+				continue
+			}
+			seen[name] = true
+			fw.Zones = append(fw.Zones, Zone{Name: name, Interfaces: []string{}, Sources: []string{}, Services: []string{}, Ports: []string{}, RichRules: []string{}})
 			cur = &fw.Zones[len(fw.Zones)-1]
 			cur.Default = cur.Name == def
-		case cur != nil && strings.HasPrefix(line, cur.Name):
-			cur.Active = strings.Contains(line, "(active)") || strings.Contains(line, "active)")
-		case cur != nil && strings.HasPrefix(line, "\t") && strings.HasPrefix(strings.TrimSpace(line), "rule "):
-			cur.RichRules = append(cur.RichRules, strings.TrimSpace(line))
-		case cur != nil:
-			k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
+		case cur == nil || trimmed == "":
+		case !indented:
+			// Zone header: "public", "public (active)" or
+			// "public (default, active)" depending on version and state.
+			if name, flags, _ := strings.Cut(trimmed, " "); name == cur.Name {
+				cur.Active = strings.Contains(flags, "active")
+				if strings.Contains(flags, "default") {
+					cur.Default = true
+				}
+			}
+		case strings.HasPrefix(trimmed, "rule "):
+			// Rich rules are listed one per line below "rich rules:".
+			if !slices.Contains(cur.RichRules, trimmed) {
+				cur.RichRules = append(cur.RichRules, trimmed)
+			}
+		default:
+			k, v, ok := strings.Cut(trimmed, ":")
 			if !ok {
 				continue
 			}
 			v = strings.TrimSpace(v)
-			switch k {
+			switch strings.TrimSpace(k) {
 			case "target":
 				cur.Target = v
 			case "interfaces":
-				cur.Interfaces = strings.Fields(v)
+				cur.Interfaces = uniqFields(v)
 			case "sources":
-				cur.Sources = strings.Fields(v)
+				cur.Sources = uniqFields(v)
 			case "services":
-				cur.Services = strings.Fields(v)
+				cur.Services = uniqFields(v)
 			case "ports":
-				cur.Ports = strings.Fields(v)
+				cur.Ports = uniqFields(v)
 			case "masquerade":
 				cur.Masquerade = v == "yes"
 			case "forward":
@@ -209,7 +243,18 @@ func GetFirewall(ctx context.Context, t transport.Transport) (Firewall, error) {
 			}
 		}
 	}
-	return fw, nil
+	return fw
+}
+
+// uniqFields splits s on whitespace and drops repeated values, keeping order.
+func uniqFields(s string) []string {
+	out := []string{}
+	for _, f := range strings.Fields(s) {
+		if !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func isAuthError(s string) bool {

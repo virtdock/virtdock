@@ -11,8 +11,11 @@
 | `mock://name`                             | simulated host for demos        | simulated               |
 
 Over SSH, virtdock forwards the remote libvirt socket (`/var/run/libvirt/libvirt-sock`, falling
-back to `virtqemud-sock`). If unix-socket forwarding is disabled in `sshd`, it falls back to
-`virt-ssh-helper` / `nc -U`, as libvirt itself does. The same SSH connection carries shell
+back to `virtqemud-sock`). If the host refuses unix-socket forwarding, it falls back to
+`virt-ssh-helper` / `nc -U`, as libvirt itself does, and logs this once per node. That is
+normal on SELinux hosts (Fedora, RHEL, Alma, Rocky): the policy doesn't let `sshd` open the
+libvirt sockets, whatever `AllowStreamLocalForwarding` says. No action is needed; virtdock then
+uses the helper for that node without retrying the socket. The same SSH connection carries shell
 commands (logs, firewall, power), terminals and the tunnel to VNC consoles.
 
 ### Requirements on each node

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -63,7 +64,8 @@ case "$*" in
   --state) echo running ;;
   --get-default-zone) echo public ;;
   --get-services) echo "http https ssh" ;;
-  --get-active-zones) printf 'public\n  interfaces: eth0\n' ;;
+  # firewalld 2.x marks the default zone: "public (default)".
+  --get-active-zones) printf 'public (default)\n  interfaces: eth0\n' ;;
   "--zone=public --list-all") printf 'public (default, active)\n  target: default\n  interfaces: eth0\n  services: ssh\n  ports: 8080/tcp\n  masquerade: no\n  forward: yes\n' ;;
 esac
 `
@@ -156,5 +158,80 @@ func TestChangeFirewallRejectsBadInput(t *testing.T) {
 		if err := ChangeFirewall(context.Background(), nil, c); err == nil {
 			t.Errorf("%+v accepted", c)
 		}
+	}
+}
+
+// fwOutput builds fwScript output: the prelude markers followed by each
+// zone's --list-all text as the given firewalld version prints it.
+func fwOutput(def string, zones ...string) []byte {
+	s := "@USER ops\n@PATH /usr/bin/firewall-cmd\n@WRITABLE\n@STATE running\n@DEFAULT " + def + "\n@SERVICES dhcp dns http https ssh ssh\n"
+	return []byte(s + strings.Join(zones, ""))
+}
+
+func TestParseFirewallVersions(t *testing.T) {
+	tests := []struct {
+		name string
+		out  []byte
+		want []Zone
+	}{
+		{
+			// Captured from Fedora 45, firewalld 2.5.2. --get-active-zones
+			// printed "FedoraWorkstation (default)", which used to yield the
+			// zone twice plus a bogus "(default)" zone.
+			name: "firewalld 2.x",
+			out: fwOutput("FedoraWorkstation",
+				"@ZONE FedoraWorkstation\nFedoraWorkstation (default, active)\n  target: default\n  ingress-priority: 0\n  egress-priority: 0\n  icmp-block-inversion: no\n  interfaces: br0 enp3s0\n  sources: \n  services: dhcpv6-client samba-client ssh\n  ports: 1025-65535/udp 1025-65535/tcp\n  protocols: \n  forward: yes\n  masquerade: no\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n",
+				"@ZONE libvirt\nlibvirt (active)\n  target: ACCEPT\n  ingress-priority: 0\n  egress-priority: 0\n  icmp-block-inversion: no\n  interfaces: virbr0\n  sources: \n  services: dhcp dhcpv6 dns ssh tftp\n  ports: \n  protocols: icmp ipv6-icmp\n  forward: no\n  masquerade: no\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n\trule priority=\"32767\" reject\n"),
+			want: []Zone{
+				{Name: "FedoraWorkstation", Active: true, Default: true, Target: "default", Interfaces: []string{"br0", "enp3s0"}, Sources: []string{}, Services: []string{"dhcpv6-client", "samba-client", "ssh"}, Ports: []string{"1025-65535/udp", "1025-65535/tcp"}, Forward: true, RichRules: []string{}},
+				{Name: "libvirt", Active: true, Target: "ACCEPT", Interfaces: []string{"virbr0"}, Sources: []string{}, Services: []string{"dhcp", "dhcpv6", "dns", "ssh", "tftp"}, Ports: []string{}, RichRules: []string{`rule priority="32767" reject`}},
+			},
+		},
+		{
+			name: "firewalld 1.x (EL9, Debian 12)",
+			out: fwOutput("public",
+				"@ZONE public\npublic (active)\n  target: default\n  icmp-block-inversion: no\n  interfaces: eth0\n  sources: \n  services: cockpit dhcpv6-client ssh\n  ports: \n  protocols: \n  forward: yes\n  masquerade: yes\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n"),
+			want: []Zone{
+				{Name: "public", Active: true, Default: true, Target: "default", Interfaces: []string{"eth0"}, Sources: []string{}, Services: []string{"cockpit", "dhcpv6-client", "ssh"}, Ports: []string{}, Masquerade: true, Forward: true, RichRules: []string{}},
+			},
+		},
+		{
+			// 0.6 to 0.9 (EL7, EL8) print no "forward:" line; an inactive
+			// default zone has no "(active)" suffix; rich rules may use IPv6.
+			name: "firewalld 0.x (EL7, EL8)",
+			out: fwOutput("public",
+				"@ZONE internal\ninternal (active)\n  target: default\n  icmp-block-inversion: no\n  interfaces: \n  sources: 10.0.0.0/8\n  services: ssh mdns\n  ports: 9090/tcp\n  protocols: \n  masquerade: no\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n\trule family=\"ipv6\" source address=\"fd00::/8\" accept\n\trule family=\"ipv4\" source address=\"192.168.0.0/24\" service name=\"http\" accept\n",
+				"@ZONE public\npublic\n  target: default\n  icmp-block-inversion: no\n  interfaces: \n  sources: \n  services: ssh dhcpv6-client\n  ports: \n  protocols: \n  masquerade: no\n  forward-ports: \n  source-ports: \n  icmp-blocks: \n  rich rules: \n"),
+			want: []Zone{
+				{Name: "internal", Active: true, Target: "default", Interfaces: []string{}, Sources: []string{"10.0.0.0/8"}, Services: []string{"ssh", "mdns"}, Ports: []string{"9090/tcp"}, RichRules: []string{`rule family="ipv6" source address="fd00::/8" accept`, `rule family="ipv4" source address="192.168.0.0/24" service name="http" accept`}},
+				{Name: "public", Default: true, Target: "default", Interfaces: []string{}, Sources: []string{}, Services: []string{"ssh", "dhcpv6-client"}, Ports: []string{}, RichRules: []string{}},
+			},
+		},
+		{
+			// Whatever the script emits, zones and list values must be unique
+			// and never "(default)": the UI keys on them.
+			name: "duplicates and stray words",
+			out: fwOutput("public",
+				"@ZONE public\npublic (default, active)\n  services: ssh ssh\n",
+				"@ZONE (default)\nError: INVALID_ZONE: (default)\n",
+				"@ZONE public\npublic (default, active)\n  services: http\n"),
+			want: []Zone{
+				{Name: "public", Active: true, Default: true, Interfaces: []string{}, Sources: []string{}, Services: []string{"ssh"}, Ports: []string{}, RichRules: []string{}},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fw := parseFirewall(tc.out)
+			if !fw.Running || !fw.Writable || fw.Message != "" {
+				t.Fatalf("running=%v writable=%v message=%q", fw.Running, fw.Writable, fw.Message)
+			}
+			if want := []string{"dhcp", "dns", "http", "https", "ssh"}; !reflect.DeepEqual(fw.Services, want) {
+				t.Errorf("services = %v, want %v", fw.Services, want)
+			}
+			if !reflect.DeepEqual(fw.Zones, tc.want) {
+				t.Errorf("zones =\n%+v\nwant\n%+v", fw.Zones, tc.want)
+			}
+		})
 	}
 }

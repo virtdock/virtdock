@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kevinburke/ssh_config"
@@ -38,6 +39,13 @@ type sshTransport struct {
 	mu     sync.Mutex
 	client *ssh.Client
 	jumps  []*ssh.Client
+
+	// useHelper is set once the host has refused unix socket forwarding
+	// (sshd AllowStreamLocalForwarding=no, or SELinux on Fedora/RHEL, which
+	// denies sshd access to the libvirt sockets). Later dials skip straight
+	// to the helper instead of retrying, which would log an AVC denial on
+	// the node every time.
+	useHelper atomic.Bool
 }
 
 // hop is a fully resolved ssh destination.
@@ -342,24 +350,41 @@ func (t *sshTransport) DialLibvirt(ctx context.Context) (net.Conn, error) {
 		sockets = []string{t.spec.Socket}
 	}
 	var errs []error
-	for _, s := range sockets {
-		nc, err := c.DialContext(ctx, "unix", s)
-		if err == nil {
-			return nc, nil
+	if !t.useHelper.Load() {
+		for _, s := range sockets {
+			nc, err := c.DialContext(ctx, "unix", s)
+			if err == nil {
+				return nc, nil
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", s, err))
 		}
-		errs = append(errs, fmt.Errorf("%s: %w", s, err))
 	}
-	// Fallback: tunnel through a helper process (like libvirt's own ssh
-	// transport does) when unix socket forwarding is disabled on the server.
-	sock := sockets[0]
-	cmd := fmt.Sprintf(`if command -v virt-ssh-helper >/dev/null 2>&1; then exec virt-ssh-helper qemu:///system; else exec nc -U %s; fi`, shellQuote(sock))
-	nc, err := newSessionConn(c, cmd)
+	// Tunnel through a helper process, as libvirt's own qemu+ssh transport
+	// does. virt-ssh-helper picks the right daemon (monolithic or modular);
+	// nc is the fallback for hosts with libvirt older than 9.x.
+	nc, err := newSessionConn(c, helperCommand(sockets))
 	if err != nil {
+		// Probe the sockets again next time in case the host changed.
+		t.useHelper.Store(false)
 		errs = append(errs, fmt.Errorf("helper: %w", err))
 		return nil, fmt.Errorf("cannot reach libvirt socket: %w", errors.Join(errs...))
 	}
-	slog.Info("libvirt socket forwarding failed, using helper process", "host", t.ep.Host, "err", errors.Join(errs...))
+	if t.useHelper.CompareAndSwap(false, true) {
+		slog.Info("libvirt socket forwarding not permitted by the host (sshd or SELinux policy), connecting through virt-ssh-helper instead", "host", t.ep.Host, "detail", errors.Join(errs...))
+	}
 	return nc, nil
+}
+
+// helperCommand runs virt-ssh-helper when installed, and otherwise
+// connects nc to the first libvirt socket that exists on the host.
+func helperCommand(sockets []string) string {
+	var b strings.Builder
+	b.WriteString("if command -v virt-ssh-helper >/dev/null 2>&1; then exec virt-ssh-helper qemu:///system; fi\n")
+	for _, s := range sockets {
+		fmt.Fprintf(&b, "[ -S %[1]s ] && exec nc -U %[1]s\n", shellQuote(s))
+	}
+	b.WriteString("echo 'no libvirt socket found' >&2; exit 1")
+	return b.String()
 }
 
 func (t *sshTransport) Exec(ctx context.Context, cmd string) ([]byte, error) {
