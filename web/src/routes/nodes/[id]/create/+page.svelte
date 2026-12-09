@@ -339,8 +339,8 @@
 								<span class="spacer"></span>
 								<div class="seg" role="radiogroup" aria-label="Disk {i + 1} type">
 									<button role="radio" aria-checked={d.mode === 'new'} class:on={d.mode === 'new'} onclick={() => { d.mode = 'new'; d.pool ||= defaultPool(opts!); d.sizeGiB ||= 20; }}>New</button>
-									<button role="radio" aria-checked={d.mode === 'existing'} class:on={d.mode === 'existing'} onclick={() => (d.mode = 'existing')}>Existing</button>
-									<button role="radio" aria-checked={d.mode === 'cdrom'} class:on={d.mode === 'cdrom'} onclick={() => (d.mode = 'cdrom')}>CD/DVD</button>
+									<button role="radio" aria-checked={d.mode === 'existing'} class:on={d.mode === 'existing'} onclick={() => { d.mode = 'existing'; d.path ??= ''; }}>Existing</button>
+									<button role="radio" aria-checked={d.mode === 'cdrom'} class:on={d.mode === 'cdrom'} onclick={() => { d.mode = 'cdrom'; d.path ??= ''; }}>CD/DVD</button>
 								</div>
 								<button class="btn sm ghost icon" aria-label="Remove disk {i + 1}" onclick={() => disks.splice(i, 1)}><Icon name="trash" size={14} /></button>
 							</div>

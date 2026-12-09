@@ -6,7 +6,9 @@
 	// Choose a file from a storage pool, or type a path on the host.
 	let {
 		nodeId,
-		path = $bindable(''),
+		// No fallback: callers bind optional fields (DiskSpec.path), and Svelte
+		// throws props_invalid_value on bind:path={undefined} with a fallback.
+		path = $bindable(),
 		filter,
 		label = 'Image'
 	}: { nodeId: string; path?: string; filter?: (v: Volume) => boolean; label?: string } = $props();
