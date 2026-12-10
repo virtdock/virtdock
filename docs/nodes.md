@@ -20,6 +20,9 @@ commands (logs, firewall, power), terminals and the tunnel to VNC consoles.
 
 ### Requirements on each node
 
+To prepare a new host step by step (OS, libvirt, user, SSH key), see
+[node-setup.md](node-setup.md).
+
 - The SSH user can access libvirt: root, or a member of the `libvirt` group.
 - Host keys are verified against `~/.ssh/known_hosts`. Connect once with `ssh`, or set
   `ssh.acceptNewHostKeys: true` (trust on first use).

@@ -108,6 +108,8 @@ auth:
 
 - **Without any sign-in** (`auth.local.mode: none`), everyone who reaches virtdock is an admin
   acting as the OS user running it. It only allows that on a loopback address.
+- **Setting up a new host** (installing Debian, Ubuntu or Fedora and libvirt, the `virtdock`
+  user and its SSH key, bridges, migration): [docs/node-setup.md](docs/node-setup.md).
 - **Host requirements** (SSH keys, sudo for power and firewall, UEFI / TPM packages):
   [docs/nodes.md](docs/nodes.md).
 - **Images and migration** (how uploads work, migration storage modes):
