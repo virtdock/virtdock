@@ -168,13 +168,14 @@ func (n *Node) History(since int64) []MetricPoint {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	i := sort.Search(len(n.history), func(i int) bool { return n.history[i].T > since })
-	return append([]MetricPoint(nil), n.history[i:]...)
+	return append(make([]MetricPoint, 0, len(n.history)-i), n.history[i:]...)
 }
 
 func (n *Node) Domains() []hv.Domain {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	out := append([]hv.Domain(nil), n.domains...)
+	// Never nil: an empty node must encode as [], not null.
+	out := append(make([]hv.Domain, 0, len(n.domains)), n.domains...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

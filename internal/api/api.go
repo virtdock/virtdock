@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -115,6 +117,12 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
+	// A nil slice encodes as null, which the UI can't iterate. List endpoints
+	// always mean "no items" there, so send [] instead.
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Slice && rv.IsNil() {
+		_, _ = io.WriteString(w, "[]\n")
+		return
+	}
 	_ = json.NewEncoder(w).Encode(v)
 }
 
