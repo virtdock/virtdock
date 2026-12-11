@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, ROLES, type PluginManifest, type Role, type SignInSetup, type User } from '#lib/api.ts';
+	import { api, ROLES, type PlacementStatus, type PluginManifest, type Role, type SignInSetup, type User } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import { session } from '#lib/stores/session.svelte.ts';
@@ -16,7 +16,9 @@
 
 	let version = $state('');
 	let backendPlugins = $state<PluginManifest[]>([]);
+	let placement = $state<PlacementStatus[] | null>(null);
 	onMount(async () => {
+		api.placement().then((p) => (placement = p), () => {});
 		version = (await api.info().catch(() => ({ version: '?' }))).version;
 		backendPlugins = await api.plugins().catch(() => []);
 		if (session.can('admin')) await loadAdmin();
@@ -227,6 +229,25 @@
 		</section>
 	{/if}
 
+	<section class="card">
+		<div class="card-header">
+			<Icon name="placement" /><h2 class="card-title">Placement rules</h2>
+			<a class="btn sm" href="/settings/placement" style="margin-left:auto">{session.can('operator') ? 'Manage rules' : 'Show rules'}</a>
+		</div>
+		<div class="card-body">
+			<p class="muted" style="margin:0">
+				{#if placement === null}
+					Keep VMs that back each other up on different nodes.
+				{:else if placement.length === 0}
+					No rules yet. Keep VMs that back each other up (cluster members, a primary and its replica) on different nodes, so one node going down takes only one of them.
+				{:else}
+					{placement.length} rule{placement.length === 1 ? '' : 's'} keep{placement.length === 1 ? 's' : ''} {placement.reduce((n, r) => n + r.vms.length, 0)} VMs apart.
+					{#if placement.some((r) => r.broken.length)}<strong class="warn-text">{placement.filter((r) => r.broken.length).length} broken right now.</strong>{:else}All of them hold.{/if}
+				{/if}
+			</p>
+		</div>
+	</section>
+
 	<section class="card lg-8">
 		<div class="card-header">
 			<Icon name="plug" /><h2 class="card-title">Plugins</h2>
@@ -266,6 +287,9 @@
 </Dialog>
 
 <style>
+	.warn-text {
+		color: var(--warning-text, var(--warning));
+	}
 	.hint {
 		margin: 0.15rem 0 0.75rem;
 		font-size: 0.8125rem;

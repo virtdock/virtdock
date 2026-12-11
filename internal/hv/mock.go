@@ -249,10 +249,8 @@ func (m *mockDriver) Migrate(ctx context.Context, name string, opts MigrateOptio
 	if !ok {
 		return fmt.Errorf("domain %q not found", name)
 	}
-	select { // pretend to copy memory
-	case <-time.After(4 * time.Second):
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := mockMigrateCopy(ctx, d.MaxMemoryBytes, opts); err != nil {
+		return err
 	}
 	src.mu.Lock()
 	delete(src.domains, name)
@@ -296,4 +294,40 @@ func (m *mockDriver) Events(ctx context.Context) (<-chan Event, error) {
 		}
 	}()
 	return out, nil
+}
+
+// mockMigrateCopy pretends to copy a VM in about four seconds, reporting
+// progress like libvirt does: disks first (when copied), then memory in two
+// passes, the second only resending what the guest changed meanwhile.
+func mockMigrateCopy(ctx context.Context, mem uint64, opts MigrateOptions) error {
+	var disk uint64
+	if opts.CopyStorage != "" {
+		disk = 20 << 30
+	}
+	mem = max(mem, 1<<30)
+	redo := mem / 8 // changed during the first pass
+	const steps = 8
+	for i := 1; i <= steps; i++ {
+		select {
+		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if opts.Progress == nil {
+			continue
+		}
+		f := float64(i) / steps
+		p := MigrateProgress{DiskTotal: disk, Speed: 110 << 20, DirtyRate: 8 << 20, MemPass: 1}
+		total := float64(disk + mem + redo)
+		sent := uint64(total * f)
+		p.DiskDone = min(sent, disk)
+		p.MemDone = sent - p.DiskDone
+		if p.MemDone > mem {
+			p.MemPass = 2
+		}
+		p.MemRemaining = mem + redo - p.MemDone
+		p.DataDone, p.DataRemaining = sent, uint64(total)-sent
+		opts.Progress(p)
+	}
+	return nil
 }

@@ -284,6 +284,7 @@ func (m *Manager) MigratePlan(ctx context.Context, srcID, domain, targetID strin
 		return plan, err
 	}
 	plan.Issues = append(plan.Issues, platformIssues(ctx, de, dst.cfg.Name, x)...)
+	plan.Issues = append(plan.Issues, m.moreIssues(ctx, src, dst, domain, x)...)
 	return plan, nil
 }
 

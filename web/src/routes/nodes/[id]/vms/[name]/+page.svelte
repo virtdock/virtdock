@@ -5,6 +5,7 @@
 	import { api, ApiError, vmApi, type VMDetail } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
+	import JobCard from '#lib/components/JobCard.svelte';
 	import MigrateDialog from '#lib/components/MigrateDialog.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import Tabs from '#lib/components/Tabs.svelte';
@@ -25,6 +26,8 @@
 	const id = $derived(page.params.id ?? '');
 	const name = $derived(page.params.name ?? '');
 	const node = $derived(live.byId(id));
+	// Tasks running on this VM right now, such as a migration to or from here.
+	const vmJobs = $derived(live.jobs.filter((j) => j.status === 'running' && j.domain === name && (j.node === id || j.target === id)));
 
 	let vm = $state<VMDetail | null>(null);
 	let error = $state('');
@@ -181,6 +184,13 @@
 	{/if}
 </div>
 
+{#each vmJobs as job (job.id)}
+	<div class="vm-job">
+		<JobCard {job} link={false} />
+		<a class="all-tasks" href="/tasks">All tasks and history <Icon name="chevron-right" size={14} /></a>
+	</div>
+{/each}
+
 {#if vm?.pendingRestart}
 	<div class="alert info" style="margin-bottom:1rem">
 		<Icon name="info" />
@@ -249,6 +259,16 @@
 {/if}
 
 <style>
+	.vm-job {
+		margin-bottom: 1rem;
+	}
+	.all-tasks {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.2rem;
+		margin-top: 0.35rem;
+		font-size: 0.8125rem;
+	}
 	.pending {
 		margin: 0.35rem 0 0;
 		padding-left: 1.1rem;

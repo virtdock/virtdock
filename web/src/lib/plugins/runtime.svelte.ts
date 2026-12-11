@@ -43,6 +43,8 @@ function register(p: PluginManifest) {
 			href: n.path.startsWith('/') ? n.path : `/plugins/${n.path}`,
 			icon: n.icon ?? 'plug',
 			order: n.order ?? 60,
+			// Plugins get their own section, apart from virtdock's own pages.
+			section: 'Plugins',
 			owner: p.id,
 			role: n.role
 		});

@@ -129,6 +129,13 @@ type ExtDriver interface {
 	VolumeByPath(ctx context.Context, path string) (pool, name string, err error)
 }
 
+// InterfaceLister lists the host's network interfaces (eno1, br0 ...), from
+// libvirt's net_* node devices. Bridges a VM connects to must exist on
+// every host it migrates to.
+type InterfaceLister interface {
+	HostInterfaces(ctx context.Context) ([]string, error)
+}
+
 // Ext returns the extended API of a driver, or an error if unsupported.
 func Ext(d Driver) (ExtDriver, error) {
 	if e, ok := d.(ExtDriver); ok {

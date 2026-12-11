@@ -2,6 +2,7 @@ package hv
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"strings"
@@ -54,6 +55,48 @@ func (d *libvirtDriver) NodeDevices(context.Context) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+func (d *libvirtDriver) HostInterfaces(context.Context) ([]string, error) {
+	defer d.lock()()
+	devs, _, err := d.l.ConnectListAllNodeDevices(1, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, nd := range devs {
+		if !strings.HasPrefix(nd.Name, "net_") {
+			continue
+		}
+		x, err := d.l.NodeDeviceGetXMLDesc(nd.Name, 0)
+		if err != nil {
+			continue
+		}
+		if name := netDeviceInterface(x); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// netDeviceInterface returns the interface name of a net node device
+// (<capability type='net'><interface>br0</interface>).
+func netDeviceInterface(devXML string) string {
+	var dev struct {
+		Caps []struct {
+			Type      string `xml:"type,attr"`
+			Interface string `xml:"interface"`
+		} `xml:"capability"`
+	}
+	if xml.Unmarshal([]byte(devXML), &dev) != nil {
+		return ""
+	}
+	for _, c := range dev.Caps {
+		if c.Type == "net" {
+			return strings.TrimSpace(c.Interface)
+		}
+	}
+	return ""
 }
 
 func (d *libvirtDriver) DomainXML(_ context.Context, name string, inactive bool) (string, error) {

@@ -16,6 +16,8 @@ class LiveState {
 	domainRev = $state<Record<string, number>>({});
 	/** Bumped when runtime plugins change (installed, updated, removed…). */
 	pluginsRev = $state(0);
+	/** Bumped when placement rules change. */
+	placementRev = $state(0);
 	historySize = 720;
 
 	private es?: EventSource;
@@ -61,6 +63,7 @@ class LiveState {
 		});
 		es.addEventListener('job', (e) => this.upsertJob(JSON.parse(e.data)));
 		es.addEventListener('plugins', () => this.pluginsRev++);
+		es.addEventListener('placement', () => this.placementRev++);
 		es.addEventListener('domain', (e) => {
 			const { node, name } = JSON.parse(e.data);
 			const k = `${node}/${name}`;

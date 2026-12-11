@@ -23,6 +23,21 @@
 		href === '/' ? page.url.pathname === '/' : page.url.pathname === href || page.url.pathname.startsWith(href + '/');
 </script>
 
+{#snippet navList(section: string, items: typeof registry.nav)}
+	{#if section}<div class="section">{section}</div>{/if}
+	<ul>
+		{#each items as item (item.id)}
+			<li>
+				<a href={item.href} class:active={isActive(item.href)} aria-current={isActive(item.href) ? 'page' : undefined} onclick={() => (open = false)}>
+					<Icon name={item.icon} />
+					<span class="name">{item.label}</span>
+					{#if item.badge?.()}<span class="badge-count" title="Running">{item.badge()}</span>{/if}
+				</a>
+			</li>
+		{/each}
+	</ul>
+{/snippet}
+
 {#if open}
 	<button class="scrim" aria-label="Close menu" onclick={() => (open = false)}></button>
 {/if}
@@ -36,18 +51,9 @@
 	</div>
 
 	<nav>
-		{#each sections as [section, items] (section)}
-			{#if section}<div class="section">{section}</div>{/if}
-			<ul>
-				{#each items as item (item.id)}
-					<li>
-						<a href={item.href} class:active={isActive(item.href)} aria-current={isActive(item.href) ? 'page' : undefined} onclick={() => (open = false)}>
-							<Icon name={item.icon} />
-							<span>{item.label}</span>
-						</a>
-					</li>
-				{/each}
-			</ul>
+		<!-- Core pages, then the nodes, then sections such as Plugins. -->
+		{#each sections.filter(([s]) => !s) as [section, items] (section)}
+			{@render navList(section, items)}
 		{/each}
 
 		{#if live.nodes.length}
@@ -65,6 +71,11 @@
 				{/each}
 			</ul>
 		{/if}
+
+		{#each sections.filter(([s]) => s) as [section, items] (section)}
+			{@render navList(section, items)}
+		{/each}
+
 	</nav>
 </aside>
 
@@ -152,6 +163,18 @@
 	.count {
 		font-size: 0.75rem;
 		color: var(--sidebar-muted);
+		font-variant-numeric: tabular-nums;
+	}
+	.badge-count {
+		min-width: 1.25rem;
+		padding: 0 0.35rem;
+		border-radius: 999px;
+		background: var(--accent);
+		color: var(--accent-fg);
+		font-size: 0.7rem;
+		font-weight: 600;
+		line-height: 1.25rem;
+		text-align: center;
 		font-variant-numeric: tabular-nums;
 	}
 	.dot {

@@ -29,8 +29,11 @@ type CreateRequest struct {
 	SecureBoot bool   `json:"secureBoot"`
 	TPM        bool   `json:"tpm"`
 
-	VCPUs       int    `json:"vcpus"`
-	CPUMode     string `json:"cpuMode,omitempty"` // host-passthrough, host-model, maximum
+	VCPUs   int    `json:"vcpus"`
+	CPUMode string `json:"cpuMode,omitempty"` // host-passthrough, host-model, maximum, custom
+	// CPUModel is the named model for mode custom (e.g. IvyBridge-IBRS);
+	// the caller checks that the host can run it.
+	CPUModel    string `json:"cpuModel,omitempty"`
 	MemoryBytes uint64 `json:"memoryBytes"`
 
 	// Install: iso, pxe, import, none.
@@ -123,15 +126,18 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 	cpuMode := r.CPUMode
 	if cpuMode == "" {
 		cpuMode = "host-passthrough"
+		if r.CPUModel != "" {
+			cpuMode = "custom"
+		}
 	}
 	if d.Type != "kvm" && (cpuMode == "host-passthrough" || cpuMode == "host-model") {
 		cpuMode = "maximum"
 	}
-	d.CPU = &libvirtxml.DomainCPU{Mode: cpuMode}
-	if cpuMode == "host-passthrough" || cpuMode == "maximum" {
-		d.CPU.Check = "none"
-		d.CPU.Migratable = "on"
+	cpu, err := cpuElement(cpuMode, r.CPUModel)
+	if err != nil {
+		return plan, err
 	}
+	d.CPU = cpu
 
 	if x86 {
 		d.Features.APIC = &libvirtxml.DomainFeatureAPIC{}
@@ -383,11 +389,14 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 
 // Settings are the general fields editable on a defined domain.
 type Settings struct {
-	Title       *string   `json:"title,omitempty"`
-	Description *string   `json:"description,omitempty"`
-	VCPUs       *int      `json:"vcpus,omitempty"`
-	MaxVCPUs    *int      `json:"maxVcpus,omitempty"`
-	CPUMode     *string   `json:"cpuMode,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	Description *string `json:"description,omitempty"`
+	VCPUs       *int    `json:"vcpus,omitempty"`
+	MaxVCPUs    *int    `json:"maxVcpus,omitempty"`
+	CPUMode     *string `json:"cpuMode,omitempty"`
+	// CPUModel goes with CPUMode "custom" (and implies it); the caller
+	// checks that the host can run it.
+	CPUModel    *string   `json:"cpuModel,omitempty"`
 	MemoryBytes *uint64   `json:"memoryBytes,omitempty"`
 	MaxMemBytes *uint64   `json:"maxMemoryBytes,omitempty"`
 	BootOrder   *[]string `json:"bootOrder,omitempty"`
@@ -442,17 +451,25 @@ func ApplySettings(d *libvirtxml.Domain, s Settings) error {
 		}
 		d.VCPUs = nil // let libvirt regenerate per-vCPU state
 	}
-	if s.CPUMode != nil {
-		switch *s.CPUMode {
-		case "host-passthrough", "host-model", "maximum":
-			d.CPU = &libvirtxml.DomainCPU{Mode: *s.CPUMode}
-			if d.CPU.Mode != "host-model" {
-				d.CPU.Check = "none"
-				d.CPU.Migratable = "on"
-			}
-		default:
-			return fmt.Errorf("unsupported CPU mode %q", *s.CPUMode)
+	if s.CPUMode != nil || s.CPUModel != nil {
+		mode, model := "", ""
+		if s.CPUMode != nil {
+			mode = *s.CPUMode
 		}
+		if s.CPUModel != nil {
+			model = *s.CPUModel
+			if mode == "" {
+				mode = "custom"
+			}
+		}
+		cpu, err := cpuElement(mode, model)
+		if err != nil {
+			return err
+		}
+		if d.CPU != nil {
+			cpu.Topology = d.CPU.Topology // sockets/cores/threads stay
+		}
+		d.CPU = cpu
 	}
 	if s.MaxMemBytes != nil || s.MemoryBytes != nil {
 		maxM := uint64(0)
@@ -522,4 +539,29 @@ func domainMetadata(osinfo, osName string) string {
 		fmt.Fprintf(&b, `<virtdock:os xmlns:virtdock="%s" name="%s"/>`, virtdockNS, html.EscapeString(osName))
 	}
 	return b.String()
+}
+
+// cpuElement builds <cpu> for a mode, and for mode custom its named model.
+// A custom model must be exactly that model (fallback forbid): a VM that
+// silently got a lesser CPU would fail to migrate later in confusing ways.
+func cpuElement(mode, model string) (*libvirtxml.DomainCPU, error) {
+	switch mode {
+	case "host-passthrough", "maximum":
+		if model != "" {
+			return nil, fmt.Errorf("CPU mode %s takes no model", mode)
+		}
+		return &libvirtxml.DomainCPU{Mode: mode, Check: "none", Migratable: "on"}, nil
+	case "host-model":
+		if model != "" {
+			return nil, fmt.Errorf("CPU mode %s takes no model", mode)
+		}
+		return &libvirtxml.DomainCPU{Mode: mode}, nil
+	case "custom":
+		if model == "" || strings.ContainsAny(model, " <>&\"'") {
+			return nil, fmt.Errorf("CPU mode custom needs a model name, e.g. IvyBridge-IBRS")
+		}
+		return &libvirtxml.DomainCPU{Mode: "custom", Match: "exact", Check: "partial",
+			Model: &libvirtxml.DomainCPUModel{Fallback: "forbid", Value: model}}, nil
+	}
+	return nil, fmt.Errorf("unsupported CPU mode %q", mode)
 }

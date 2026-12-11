@@ -79,6 +79,17 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, mc)
 	}))
+	mux.HandleFunc("GET /api/nodes/{id}/cpu-models", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
+		ctx, cancel := context.WithTimeout(r.Context(), short)
+		defer cancel()
+		q := r.URL.Query()
+		c, err := s.nodes.CPUChoices(ctx, n.ID(), q.Get("arch"), q.Get("machine"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, c)
+	}))
 	mux.HandleFunc("PATCH "+p, s.withExt(short, s.handleDomainSettings))
 	mux.HandleFunc("DELETE "+p, s.withExt(long, s.handleDomainDelete))
 	mux.HandleFunc("GET "+p+"/xml", s.withExt(short, s.handleDomainXML))
@@ -250,6 +261,21 @@ func (s *Server) handleDomainSettings(w http.ResponseWriter, r *http.Request, ct
 	}
 	if set.Machine != nil {
 		if err := s.nodes.CheckMachine(ctx, n.ID(), name, *set.Machine); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	if set.CPUModel != nil && *set.CPUModel != "" {
+		raw, err := x.DomainXML(ctx, name, true)
+		if err != nil {
+			writeError(w, notFound(err))
+			return
+		}
+		info, _ := hv.DomainOS(raw)
+		if set.Machine != nil {
+			info.Machine = *set.Machine
+		}
+		if err := s.nodes.CheckCPUModel(ctx, n.ID(), info.Arch, info.Machine, *set.CPUModel); err != nil {
 			writeError(w, err)
 			return
 		}
@@ -998,6 +1024,12 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, ctx contex
 	for _, nic := range req.NICs {
 		if err := checkNIC(r, nic); err != nil {
 			forbid(w, err)
+			return
+		}
+	}
+	if req.CPUModel != "" {
+		if err := s.nodes.CheckCPUModel(ctx, n.ID(), "", req.Machine, req.CPUModel); err != nil {
+			writeError(w, err)
 			return
 		}
 	}

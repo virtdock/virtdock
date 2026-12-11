@@ -37,6 +37,11 @@ type Manager struct {
 	jobsMu sync.Mutex
 	jobs   []*Job
 	jobSeq int
+	// jobsSave serialises writing the task history.
+	jobsSave sync.Mutex
+
+	placeMu   sync.Mutex
+	placement []PlacementRule
 }
 
 func NewManager(cfg *config.Config, bus *events.Bus) *Manager {
@@ -55,6 +60,8 @@ func (m *Manager) UseConfigFile(path string) { m.configFile = path }
 // Start launches connection loops for all configured and stored nodes.
 func (m *Manager) Start(ctx context.Context) error {
 	m.ctx = ctx
+	m.loadJobs()
+	m.loadPlacement()
 	source := "config"
 	if m.configFile != "" {
 		source = "user" // editable: the config file is the store
@@ -214,6 +221,15 @@ type Job struct {
 	Total int64 `json:"total,omitempty"`
 	// Result is a job-specific outcome, e.g. the path of a downloaded volume.
 	Result string `json:"result,omitempty"`
+	// Domain is the VM a job is about; Target the virtdock node a migration
+	// goes to (empty for other destinations).
+	Domain string `json:"domain,omitempty"`
+	Target string `json:"target,omitempty"`
+	// Phase and Detail say what a running job is doing now, e.g. "memory"
+	// and "Copying memory, pass 2: 1.2 GiB left at 95 MB/s". A failed job
+	// keeps the last ones, so its history shows where it stopped.
+	Phase  string `json:"phase,omitempty"`
+	Detail string `json:"detail,omitempty"`
 
 	cancel context.CancelFunc
 }
@@ -232,6 +248,25 @@ func (c *JobCtl) Progress(done, total int64) {
 	c.j.Done, c.j.Total = done, total
 	now := time.Now()
 	publish := now.Sub(c.last) >= 500*time.Millisecond
+	if publish {
+		c.last = now
+	}
+	snap := *c.j
+	c.m.jobsMu.Unlock()
+	if publish {
+		c.m.bus.Publish("job", snap)
+	}
+}
+
+// Report records what the job is doing and its progress (done of total,
+// total 0 = unknown). A new phase is published at once, other updates at
+// most twice a second.
+func (c *JobCtl) Report(phase, detail string, done, total int64) {
+	c.m.jobsMu.Lock()
+	newPhase := c.j.Phase != phase
+	c.j.Phase, c.j.Detail, c.j.Done, c.j.Total = phase, detail, done, total
+	now := time.Now()
+	publish := newPhase || now.Sub(c.last) >= 500*time.Millisecond
 	if publish {
 		c.last = now
 	}
@@ -288,17 +323,26 @@ func (m *Manager) Jobs() []Job {
 // RunJob starts fn as a background job that shows up in the jobs list, like
 // a migration does. nodeID may be empty for jobs that aren't about one node.
 func (m *Manager) RunJob(kind, title string, user JobUser, nodeID string, fn func(ctx context.Context, c *JobCtl) error) Job {
-	return m.startJob(kind, title, user, nodeID, fn)
+	return m.startJob(kind, title, user, nodeID, nil, fn)
 }
 
-func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, fn func(ctx context.Context, c *JobCtl) error) Job {
+// maxJobs is how many jobs are kept, running and finished, for the task
+// history.
+const maxJobs = 200
+
+// startJob runs fn in the background as a job. meta, if set, fills in
+// fields such as Domain before the job is first published.
+func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, meta func(*Job), fn func(ctx context.Context, c *JobCtl) error) Job {
 	ctx, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
 	m.jobsMu.Lock()
 	m.jobSeq++
 	j := &Job{ID: fmt.Sprintf("job-%d", m.jobSeq), Kind: kind, Title: title, Node: nodeID, Status: "running", Started: time.Now(), User: user.Name, owner: user.ID, cancel: cancel}
+	if meta != nil {
+		meta(j)
+	}
 	m.jobs = append(m.jobs, j)
-	if len(m.jobs) > 100 {
-		m.jobs = m.jobs[len(m.jobs)-100:]
+	if len(m.jobs) > maxJobs {
+		m.jobs = m.jobs[len(m.jobs)-maxJobs:]
 	}
 	snap := *j
 	m.jobsMu.Unlock()
@@ -316,10 +360,12 @@ func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, fn f
 			j.Status, j.Error = "failed", err.Error()
 		default:
 			j.Status = "done"
+			j.Phase, j.Detail = "", ""
 		}
 		snap := *j
 		m.jobsMu.Unlock()
 		m.bus.Publish("job", snap)
+		m.saveJobs()
 	}()
 	return snap
 }
@@ -373,6 +419,9 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		if src == dst {
 			return Job{}, errors.New("source and target are the same node")
 		}
+		if err := m.checkPlacement(domain, dst); err != nil {
+			return Job{}, err
+		}
 		destName = dst.cfg.Name
 		if destURI = dst.cfg.MigrationURI; destURI == "" {
 			if destURI, err = dst.t.Endpoint().MigrationURI(); err != nil {
@@ -396,11 +445,23 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 	if cold {
 		title = fmt.Sprintf("Move %s with its disks: %s → %s", domain, src.cfg.Name, destName)
 	}
-	return m.startJob("migrate", title, user, srcID, func(ctx context.Context, _ *JobCtl) error {
+	meta := func(j *Job) {
+		j.Domain = domain
+		if dst != nil {
+			j.Target = dst.cfg.ID
+		}
+		j.Phase, j.Detail = "preparing", "Connecting to "+destName
+	}
+	return m.startJob("migrate", title, user, srcID, meta, func(ctx context.Context, c *JobCtl) error {
 		m.bus.Log("info", srcID, "virtdock", title+" ("+destURI+")")
 		opts := hv.MigrateOptions{
 			DestURI: destURI, Live: req.Live, Persistent: req.Persistent, UndefineSource: req.UndefineSource,
 			CopyStorage: req.CopyStorage,
+			Progress: func(p hv.MigrateProgress) {
+				phase, detail := describeMigration(p)
+				done, remaining := clampInt64(p.DataDone), clampInt64(p.DataRemaining)
+				c.Report(phase, detail, done, done+remaining)
+			},
 		}
 		if cold {
 			opts.ColdCopy, opts.Live, opts.Persistent = true, false, true
@@ -411,6 +472,7 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		}
 		err := drv.Migrate(ctx, domain, opts)
 		if err == nil && dst != nil {
+			c.Report("finishing", "Finishing on "+destName, 0, 0)
 			m.afterMigrate(ctx, dst, domain, cur, cold, opts.Persistent)
 		}
 		if err != nil {

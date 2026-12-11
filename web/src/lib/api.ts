@@ -131,6 +131,13 @@ export interface Job {
 	total?: number;
 	/** Job-specific outcome, e.g. the path of a downloaded volume. */
 	result?: string;
+	/** The VM a job is about, and the node a migration goes to. */
+	domain?: string;
+	target?: string;
+	/** What a running job does now ("disks", "memory", "finishing"…), in words in detail.
+	 * A failed job keeps them, to show where it stopped. */
+	phase?: string;
+	detail?: string;
 }
 
 /** A volume created by an upload or download. */
@@ -349,6 +356,12 @@ export const api = {
 		body: { target?: string; destURI?: string; live: boolean; persistent: boolean; undefineSource: boolean; copyStorage?: '' | 'all' | 'inc' }
 	) =>
 		request<Job>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate`, body),
+	cpuModels: (id: string, arch = '', machine = '') =>
+		request<CPUChoices>('GET', `/api/nodes/${enc(id)}/cpu-models?arch=${encodeURIComponent(arch)}&machine=${encodeURIComponent(machine)}`),
+	placement: () => request<PlacementStatus[]>('GET', '/api/placement'),
+	savePlacement: (r: Omit<PlacementRule, 'id'> & { id?: string }) =>
+		r.id ? request<PlacementRule>('PUT', `/api/placement/${enc(r.id)}`, r) : request<PlacementRule>('POST', '/api/placement', r),
+	deletePlacement: (id: string) => request<void>('DELETE', `/api/placement/${enc(id)}`),
 	migrationTargets: (id: string) => request<NodeSummary[]>('GET', `/api/nodes/${enc(id)}/migration-targets`),
 	hardware: (id: string) => request<Hardware>('GET', `/api/nodes/${enc(id)}/hardware`),
 	migratePlan: (id: string, dom: string, target: string) =>
@@ -467,6 +480,8 @@ export interface VMConfig {
 	vcpus: number;
 	maxVcpus: number;
 	cpuMode: string;
+	/** The named model, for cpuMode custom. */
+	cpuModel?: string;
 	memoryBytes: number;
 	maxMemoryBytes: number;
 	sharedMemory: boolean;
@@ -544,6 +559,7 @@ export interface Settings {
 	vcpus?: number;
 	maxVcpus?: number;
 	cpuMode?: string;
+	cpuModel?: string;
 	memoryBytes?: number;
 	maxMemoryBytes?: number;
 	bootOrder?: string[];
@@ -558,6 +574,28 @@ export interface MachineChoices {
 	recommended?: string;
 	/** Online nodes whose machine types could not be read. */
 	unknown?: string[];
+}
+export interface CPUChoices {
+	/** Each node's CPU, as the named model closest to it. */
+	hosts: { node: string; model: string; vendor?: string }[];
+	/** Named models this node can run, newest first, with the nodes that can too. */
+	choices: { name: string; nodes: string[]; all: boolean }[];
+	/** The newest model every online node can run. */
+	recommended?: string;
+	unknown?: string[];
+}
+export interface PlacementRule {
+	id: string;
+	name: string;
+	vms: string[];
+	/** Required: migrations that break it are refused. Otherwise preferred (a warning). */
+	strict: boolean;
+}
+export interface PlacementStatus extends PlacementRule {
+	/** Where each VM is: the node running it, or holding it when shut off. */
+	where: { vm: string; node?: string; running: boolean }[];
+	/** Node IDs that have more than one of the rule's VMs. */
+	broken: string[];
 }
 export interface HostDevice {
 	id: string;
@@ -711,6 +749,7 @@ export interface CreateRequest {
 	tpm: boolean;
 	vcpus: number;
 	cpuMode?: string;
+	cpuModel?: string;
 	memoryBytes: number;
 	install: 'iso' | 'pxe' | 'import' | 'none';
 	iso?: string;

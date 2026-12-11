@@ -70,6 +70,24 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	mux.HandleFunc("GET /api/placement", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.nodes.PlacementStatus())
+	})
+	mux.HandleFunc("POST /api/placement", func(w http.ResponseWriter, r *http.Request) {
+		s.savePlacement(w, r, "")
+	})
+	mux.HandleFunc("PUT /api/placement/{rule}", func(w http.ResponseWriter, r *http.Request) {
+		s.savePlacement(w, r, r.PathValue("rule"))
+	})
+	mux.HandleFunc("DELETE /api/placement/{rule}", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.nodes.DeletePlacementRule(r.PathValue("rule")); err != nil {
+			writeError(w, placementErr(err))
+			return
+		}
+		s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: deleted a placement rule", userName(r)))
+		s.bus.Publish("placement", nil)
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/nodes", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.nodes.List())
 	})
@@ -182,6 +200,29 @@ func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, sum)
+}
+
+func (s *Server) savePlacement(w http.ResponseWriter, r *http.Request, id string) {
+	var rule node.PlacementRule
+	if !decode(w, r, &rule) {
+		return
+	}
+	rule.ID = id
+	saved, err := s.nodes.SavePlacementRule(rule)
+	if err != nil {
+		writeError(w, placementErr(err))
+		return
+	}
+	s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: saved placement rule %q (%s)", userName(r), saved.Name, strings.Join(saved.VMs, ", ")))
+	s.bus.Publish("placement", nil)
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func placementErr(err error) error {
+	if errors.Is(err, node.ErrNoRule) {
+		return fmt.Errorf("%w: %w", node.ErrNotFound, err)
+	}
+	return err
 }
 
 func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, n *node.Node) {

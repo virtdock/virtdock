@@ -112,6 +112,7 @@ type DomainDetail struct {
 	VCPUs        int    `json:"vcpus"`
 	MaxVCPUs     int    `json:"maxVcpus"`
 	CPUMode      string `json:"cpuMode"`
+	CPUModel     string `json:"cpuModel,omitempty"` // for mode custom
 	MemoryBytes  uint64 `json:"memoryBytes"`
 	MaxMemBytes  uint64 `json:"maxMemoryBytes"`
 	SharedMemory bool   `json:"sharedMemory"`
@@ -208,6 +209,9 @@ func Detail(d *libvirtxml.Domain) DomainDetail {
 	}
 	if d.CPU != nil {
 		out.CPUMode = d.CPU.Mode
+		if d.CPU.Model != nil && (d.CPU.Mode == "" || d.CPU.Mode == "custom") {
+			out.CPUMode, out.CPUModel = "custom", d.CPU.Model.Value
+		}
 	}
 	if d.Memory != nil {
 		out.MaxMemBytes = MemBytes(d.Memory.Value, d.Memory.Unit)
@@ -398,6 +402,10 @@ func hostdevView(x libvirtxml.DomainHostdev) (Hostdev, bool) {
 // pick up, so runtime details (addresses, ports, CD media) never count.
 func PendingChanges(live, inactive *libvirtxml.Domain) []string {
 	a, b := Detail(live), Detail(inactive)
+	// libvirt shows a running host-model VM with the model it expanded to.
+	if b.CPUMode == "host-model" && a.CPUMode == "custom" {
+		a.CPUMode, a.CPUModel = b.CPUMode, b.CPUModel
+	}
 	var out []string
 	val := func(what string, now, next any) {
 		if now != next {
@@ -409,6 +417,7 @@ func PendingChanges(live, inactive *libvirtxml.Domain) []string {
 	val("Secure Boot", onOff(a.SecureBoot), onOff(b.SecureBoot))
 	val("Max. CPUs", a.MaxVCPUs, b.MaxVCPUs)
 	val("CPU mode", a.CPUMode, b.CPUMode)
+	val("CPU model", a.CPUModel, b.CPUModel)
 	val("Max. memory", gib(a.MaxMemBytes), gib(b.MaxMemBytes))
 	val("Shared memory", onOff(a.SharedMemory), onOff(b.SharedMemory))
 	val("Boot order", strings.Join(a.BootOrder, ", "), strings.Join(b.BootOrder, ", "))

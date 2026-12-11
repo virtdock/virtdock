@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/digitalocean/go-libvirt"
 
@@ -260,7 +261,12 @@ func (d *libvirtDriver) Migrate(ctx context.Context, name string, opts MigrateOp
 		return err
 	}
 	// Not holding d.mu: migrations can take minutes.
+	stop := d.watchMigration(ctx, dom, opts.Progress)
 	_, err = d.l.DomainMigratePerform3Params(dom, libvirt.OptString{opts.DestURI}, params, nil, flags)
+	stop()
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
+	}
 	if err != nil && opts.ColdCopy {
 		// Back to how it was: shut off on the source, disks untouched.
 		d.mu.Lock()
@@ -366,4 +372,72 @@ func (d *libvirtDriver) Events(ctx context.Context) (<-chan Event, error) {
 		}
 	}()
 	return out, nil
+}
+
+// watchMigration reports a running migration's progress about once a
+// second, and aborts it when ctx ends (e.g. the job is cancelled). The
+// returned function stops watching; call it once the migration returned.
+func (d *libvirtDriver) watchMigration(ctx context.Context, dom libvirt.Domain, progress func(MigrateProgress)) (stop func()) {
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tk := time.NewTicker(time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				// Ends the migration call with an error; the VM keeps
+				// running on the source.
+				_ = d.l.DomainAbortJob(dom)
+				<-done
+				return
+			case <-tk.C:
+				if progress == nil {
+					continue
+				}
+				if _, params, err := d.l.DomainGetJobStats(dom, 0); err == nil {
+					if p, ok := migrateProgress(params); ok {
+						progress(p)
+					}
+				}
+			}
+		}
+	})
+	return func() {
+		close(done)
+		wg.Wait()
+	}
+}
+
+// migrateProgress reads libvirt's job statistics; ok is false before the
+// migration has started sending.
+func migrateProgress(params []libvirt.TypedParam) (MigrateProgress, bool) {
+	v := map[string]uint64{}
+	for _, p := range params {
+		switch n := p.Value.I.(type) {
+		case uint64:
+			v[p.Field] = n
+		case int64:
+			if n > 0 {
+				v[p.Field] = uint64(n)
+			}
+		case uint32:
+			v[p.Field] = uint64(n)
+		case int32:
+			if n > 0 {
+				v[p.Field] = uint64(n)
+			}
+		}
+	}
+	p := MigrateProgress{
+		DataDone: v["data_processed"], DataRemaining: v["data_remaining"],
+		DiskDone: v["disk_processed"], DiskTotal: v["disk_total"],
+		MemDone: v["memory_processed"], MemRemaining: v["memory_remaining"],
+		MemPass:   v["memory_iteration"],
+		Speed:     v["memory_bps"] + v["disk_bps"],
+		DirtyRate: v["memory_dirty_rate"] * max(v["memory_page_size"], 4096),
+	}
+	return p, p.DataDone+p.DataRemaining > 0
 }

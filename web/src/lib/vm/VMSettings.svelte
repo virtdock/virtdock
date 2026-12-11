@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { vmApi, type MachineChoices, type Settings } from '../api';
 	import Icon from '../components/Icon.svelte';
+	import CpuPicker from './CpuPicker.svelte';
 	import { change, isRunning, MiB, type VMProps } from './util';
 	import { session } from '../stores/session.svelte';
 	const operator = $derived(session.can('operator'));
@@ -16,6 +17,7 @@
 	let vcpus = $state(1);
 	let maxVcpus = $state(1);
 	let cpuMode = $state('');
+	let cpuModel = $state('');
 	let memMiB = $state(1024);
 	let maxMemMiB = $state(1024);
 	let autostart = $state(false);
@@ -40,6 +42,7 @@
 		vcpus = cfg.vcpus;
 		maxVcpus = cfg.maxVcpus;
 		cpuMode = cfg.cpuMode || 'host-passthrough';
+		cpuModel = cfg.cpuModel ?? '';
 		memMiB = Math.round(cfg.memoryBytes / MiB);
 		maxMemMiB = Math.round(cfg.maxMemoryBytes / MiB);
 		autostart = vm.autostart;
@@ -60,7 +63,10 @@
 		if (description !== (cfg.description ?? '')) s.description = description;
 		if (vcpus !== cfg.vcpus) s.vcpus = vcpus;
 		if (maxVcpus !== cfg.maxVcpus) s.maxVcpus = maxVcpus;
-		if (cpuMode !== (cfg.cpuMode || 'host-passthrough')) s.cpuMode = cpuMode;
+		if (cpuMode !== (cfg.cpuMode || 'host-passthrough') || (cpuMode === 'custom' && cpuModel !== (cfg.cpuModel ?? ''))) {
+			s.cpuMode = cpuMode;
+			if (cpuMode === 'custom') s.cpuModel = cpuModel;
+		}
 		if (memMiB * MiB !== Math.round(cfg.memoryBytes / MiB) * MiB) s.memoryBytes = memMiB * MiB;
 		if (maxMemMiB * MiB !== Math.round(cfg.maxMemoryBytes / MiB) * MiB) s.maxMemoryBytes = maxMemMiB * MiB;
 		if (autostart !== vm.autostart) s.autostart = autostart;
@@ -69,7 +75,7 @@
 		return s;
 	});
 	const hasChanges = $derived(Object.keys(dirty).length > 0);
-	const invalid = $derived(vcpus < 1 || vcpus > maxVcpus || memMiB < 64 || memMiB > maxMemMiB || !boot.some((b) => b.on));
+	const invalid = $derived((cpuMode === 'custom' && !cpuModel) || vcpus < 1 || vcpus > maxVcpus || memMiB < 64 || memMiB > maxMemMiB || !boot.some((b) => b.on));
 	let saving = $state(false);
 	async function save() {
 		saving = true;
@@ -150,14 +156,7 @@
 			<div class="form-grid">
 				<label class="field"><span>vCPUs</span><input class="input" type="number" min="1" max={maxVcpus} bind:value={vcpus} /></label>
 				<label class="field"><span>Maximum vCPUs <small>(hot-plug limit)</small></span><input class="input" type="number" min="1" bind:value={maxVcpus} /></label>
-				<label class="field">
-					<span>CPU model</span>
-					<select class="input" bind:value={cpuMode}>
-						<option value="host-passthrough">host-passthrough (fastest)</option>
-						<option value="host-model">host-model (migratable between similar hosts)</option>
-						<option value="maximum">maximum (emulation)</option>
-					</select>
-				</label>
+				<CpuPicker nodeId={node.id} machine={cfg.machine} kvm={vm.type !== 'qemu'} bind:mode={cpuMode} bind:model={cpuModel} />
 			</div>
 
 			<div class="section-title">Memory</div>

@@ -35,6 +35,8 @@ export interface NavItem extends Contribution {
 	order?: number;
 	/** Section heading in the sidebar. */
 	section?: string;
+	/** A number shown next to the label (e.g. running tasks); 0 or undefined hides it. */
+	badge?: () => number | undefined;
 }
 
 export interface DashboardWidget extends Contribution {

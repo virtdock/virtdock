@@ -31,6 +31,7 @@
 		memory: 'M3 7h18v10H3zM7 7v10M11 7v10M15 7v10M7 20v-3M17 20v-3',
 		activity: 'M3 12h4l3 8 4-16 3 8h4',
 		network: 'M12 3v6M5 21v-4h14v4M12 13v4M9 9h6v4H9z',
+		placement: 'M3 5h7v7H3zM14 12h7v7h-7zM6.5 15v2a2 2 0 0 0 2 2h3M17.5 9V7a2 2 0 0 0-2-2h-3',
 		clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 3',
 		'chevron-right': 'M9 6l6 6-6 6',
 		'chevron-left': 'M15 6l-6 6 6 6',

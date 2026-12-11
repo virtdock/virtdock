@@ -12,6 +12,7 @@ import Firewall from '../nodeTabs/Firewall.svelte';
 import Storage from '../nodeTabs/Storage.svelte';
 import Hardware from '../nodeTabs/Hardware.svelte';
 import { session } from '../stores/session.svelte';
+import { live } from '../stores/live.svelte';
 
 /** Built-in UI, registered through the same API plugins use. */
 export const core: UIPlugin = {
@@ -21,6 +22,7 @@ export const core: UIPlugin = {
 		ctx.addNavItem({ id: 'dashboard', label: 'Dashboard', href: '/', icon: 'dashboard', order: 10 });
 		ctx.addNavItem({ id: 'nodes', label: 'Nodes', href: '/nodes', icon: 'server', order: 20 });
 		ctx.addNavItem({ id: 'vms', label: 'Virtual machines', href: '/vms', icon: 'vm', order: 30 });
+		ctx.addNavItem({ id: 'tasks', label: 'Tasks', href: '/tasks', icon: 'clock', order: 40, badge: () => live.jobs.filter((j) => j.status === 'running').length });
 		ctx.addNavItem({ id: 'settings', label: 'Settings', href: '/settings', icon: 'settings', order: 90 });
 
 		ctx.addDashboardWidget({ id: 'summary', component: SummaryTiles, order: 10 });

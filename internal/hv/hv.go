@@ -71,12 +71,31 @@ type MigrateOptions struct {
 	// CopyStorage copies non-shared disks to the destination: "" (shared
 	// storage), "all" (full copy) or "inc" (only data above a shared backing image).
 	CopyStorage string
+	// Progress, if set, is called about once a second while the migration
+	// runs, from another goroutine.
+	Progress func(MigrateProgress)
 	// ColdCopy moves a shut-off domain together with its disks: the domain is
 	// started paused (the guest never runs, so its disks don't change),
 	// migrated with CopyStorage, and arrives paused on the destination, where
 	// the caller turns it off again. If the migration fails, the source domain
 	// is turned off again. Requires CopyStorage.
 	ColdCopy bool
+}
+
+// MigrateProgress is a snapshot of a running migration (libvirt's job
+// statistics). Byte counts cover everything sent: disks first when they are
+// copied, then memory, which may take several passes while the guest keeps
+// changing it.
+type MigrateProgress struct {
+	DataDone, DataRemaining uint64
+	DiskDone, DiskTotal     uint64 // 0 when disks aren't copied
+	MemDone, MemRemaining   uint64
+	// MemPass is the memory pass (1 = first full copy), 0 if unknown.
+	MemPass uint64
+	// Speed is the current transfer rate in bytes per second.
+	Speed uint64
+	// DirtyRate is how fast the guest changes memory, in bytes per second.
+	DirtyRate uint64
 }
 
 // Actions supported by DomainAction.

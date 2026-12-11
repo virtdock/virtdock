@@ -4,6 +4,7 @@
 	import { hostApi, type CreateOptions, type CreateRequest, type DiskSpec, type NICSpec, type FilesystemSpec } from '#lib/api.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import VolumePicker from '#lib/components/VolumePicker.svelte';
+	import CpuPicker from '#lib/vm/CpuPicker.svelte';
 	import { bytes } from '#lib/format.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
@@ -37,6 +38,7 @@
 	let vcpus = $state(2);
 	let memGiB = $state(2);
 	let cpuMode = $state('host-passthrough');
+	let cpuModel = $state('');
 	let machine = $state('');
 	let firmware = $state('bios');
 	let secureBoot = $state(false);
@@ -148,6 +150,7 @@
 		tpm,
 		vcpus,
 		cpuMode,
+		cpuModel: cpuMode === 'custom' ? cpuModel : undefined,
 		memoryBytes: Math.round(memGiB * GiB),
 		install,
 		iso: install === 'iso' ? iso : undefined,
@@ -293,16 +296,7 @@
 							<input class="input" type="number" min="0.25" step="0.25" bind:value={memGiB} />
 							<small>{bytes(hostMem)} on the host{hostMem && memGiB * GiB > hostMem * 0.8 ? ' — that is most of it!' : ''}</small>
 						</label>
-						<label class="field">
-							<span>CPU model</span>
-							<select class="input" bind:value={cpuMode}>
-								{#if opts.caps.domainType === 'kvm'}
-									<option value="host-passthrough">host-passthrough (fastest)</option>
-									<option value="host-model">host-model (migratable)</option>
-								{/if}
-								<option value="maximum">maximum (emulated)</option>
-							</select>
-						</label>
+						<CpuPicker nodeId={id} {machine} kvm={opts.caps.domainType === 'kvm'} bind:mode={cpuMode} bind:model={cpuModel} />
 					</div>
 					{#if opts.caps.domainType !== 'kvm'}
 						<div class="alert info"><Icon name="alert" /> <div>KVM is not available on this host, so the VM runs in <strong>software emulation</strong> ({opts.caps.arch}). Expect it to be very slow.</div></div>
@@ -462,7 +456,7 @@
 						<dt>Node</dt><dd>{node?.name} ({opts.caps.arch}, {opts.caps.domainType})</dd>
 						<dt>OS</dt><dd>{preset.label}</dd>
 						<dt>Install</dt><dd>{install === 'iso' ? `ISO ${iso}` : install === 'import' ? 'import existing disk' : install === 'pxe' ? 'network boot' : 'none'}</dd>
-						<dt>CPU / memory</dt><dd>{vcpus} vCPU · CPU {cpuMode} · {memGiB} GiB</dd>
+						<dt>CPU / memory</dt><dd>{vcpus} vCPU · CPU {cpuMode === 'custom' ? cpuModel : cpuMode} · {memGiB} GiB</dd>
 						<dt>Firmware</dt><dd>{firmware === 'efi' ? 'UEFI' : 'BIOS'}{secureBoot ? ' + Secure Boot' : ''}{tpm ? ' + TPM 2.0' : ''} · {machine}</dd>
 						<dt>Disks</dt>
 						<dd>{#each disks as d, i (i)}<div>{d.mode === 'new' ? `new ${d.sizeGiB} GiB ${d.format} in ${d.pool}` : d.mode === 'cdrom' ? `CD/DVD ${d.path || '(empty)'}` : d.path}</div>{:else}none{/each}</dd>

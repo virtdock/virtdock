@@ -366,7 +366,7 @@ func (m *Manager) Download(nodeID, pool, rawURL, name string, user JobUser, allo
 		return Job{}, err
 	}
 	title := fmt.Sprintf("Download %s to %s/%s", base, n.Config().Name, pool)
-	return m.startJob("download", title, user, nodeID, func(ctx context.Context, c *JobCtl) error {
+	return m.startJob("download", title, user, nodeID, nil, func(ctx context.Context, c *JobCtl) error {
 		m.bus.Log("info", nodeID, "virtdock", fmt.Sprintf("%s: downloading %s into %s", user, u.Redacted(), pool))
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {

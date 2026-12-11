@@ -222,6 +222,17 @@ for a consistent look: classes such as `card`, `card-header`, `card-body`,
 `--text-muted`, `--accent`, `--good`, `--warning`, `--critical`,
 `--radius`. They follow the user's theme.
 
+Styles that your components inject share the page with virtdock's and
+other plugins'. With Svelte, prefix their ids with your plugin's ID: Svelte
+derives the ids from file names, so two plugins that both have a
+`Page.svelte` would otherwise share one id, and the second plugin's styles
+would be dropped.
+
+```js
+// vite.config.js
+svelte({ compilerOptions: { css: 'injected', cssHash: ({ hash, filename }) => `myplugin-${hash(filename)}` } })
+```
+
 ### Develop
 
 Add your checkout to `plugins.dev` and restart virtdock. It loads the

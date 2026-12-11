@@ -165,15 +165,56 @@ func (m *mockDriver) Capabilities(context.Context) (string, error) {
 	for _, v := range versions {
 		fmt.Fprintf(&b, `<machine maxCpus="288">pc-q35-%s</machine><machine maxCpus="255">pc-i440fx-%s</machine>`, v, v)
 	}
-	return `<capabilities><host><cpu><arch>x86_64</arch><model>EPYC-Rome</model><vendor>AMD</vendor></cpu></host>
+	return `<capabilities><host><cpu><arch>x86_64</arch><model>` + m.cpuModel() + `</model><vendor>AMD</vendor></cpu></host>
 <guest><os_type>hvm</os_type><arch name="x86_64"><wordsize>64</wordsize><emulator>/usr/bin/qemu-system-x86_64</emulator>
 ` + b.String() + `<machine canonical="pc-q35-` + newest + `" maxCpus="288">q35</machine><machine canonical="pc-i440fx-` + newest + `" maxCpus="255">pc</machine>
 <domain type="qemu"/><domain type="kvm"/></arch></guest></capabilities>`, nil
 }
 
+// cpuModel is the mock host's CPU: gamma has a newer generation than the
+// others, so host-passthrough VMs can't live-migrate to or from it.
+func (m *mockDriver) cpuModel() string {
+	if m.h.name == "gamma" {
+		return "EPYC-Milan"
+	}
+	return "EPYC-Rome"
+}
+
+// mockCPUModels are the named models the mock QEMU knows, oldest first.
+var mockCPUModels = []string{"qemu64", "Opteron_G1", "Opteron_G2", "Opteron_G3", "Opteron_G4", "Opteron_G5", "EPYC", "EPYC-IBPB", "EPYC-Rome", "EPYC-Milan", "EPYC-Genoa",
+	"Nehalem", "SandyBridge", "IvyBridge-IBRS", "Haswell-noTSX-IBRS", "Skylake-Client-IBRS"}
+
+func (m *mockDriver) cpuXML() string {
+	own := m.cpuModel()
+	var b strings.Builder
+	b.WriteString(`<cpu><mode name="host-passthrough" supported="yes"/><mode name="maximum" supported="yes"/>`)
+	fmt.Fprintf(&b, `<mode name="host-model" supported="yes"><model fallback="forbid">%s</model><vendor>AMD</vendor><feature policy="require" name="x2apic"/></mode>`, own)
+	b.WriteString(`<mode name="custom" supported="yes">`)
+	usable := "yes"
+	for _, mdl := range mockCPUModels {
+		u, vendor := usable, "AMD"
+		switch {
+		case mdl == "qemu64":
+			vendor = "unknown"
+		case !strings.HasPrefix(mdl, "EPYC") && !strings.HasPrefix(mdl, "Opteron"):
+			u, vendor = "no", "Intel"
+		}
+		dep := ""
+		if mdl == "Opteron_G1" || mdl == "Opteron_G2" || mdl == "Opteron_G3" {
+			dep = ` deprecated="yes"`
+		}
+		fmt.Fprintf(&b, `<model usable="%s" vendor="%s"%s>%s</model>`, u, vendor, dep, mdl)
+		if mdl == own {
+			usable = "no" // newer than this host
+		}
+	}
+	b.WriteString(`</mode></cpu>`)
+	return b.String()
+}
+
 func (m *mockDriver) DomainCapabilities(context.Context, string, string, string) (string, error) {
 	return `<domainCapabilities><path>/usr/bin/qemu-system-x86_64</path><domain>kvm</domain><machine>pc-q35-9.2</machine><arch>x86_64</arch>
-<vcpu max="255"/><os supported="yes"><enum name="firmware"><value>bios</value><value>efi</value></enum>
+<vcpu max="255"/>` + m.cpuXML() + `<os supported="yes"><enum name="firmware"><value>bios</value><value>efi</value></enum>
 <loader supported="yes"><enum name="type"><value>rom</value><value>pflash</value></enum><enum name="secure"><value>no</value><value>yes</value></enum></loader></os>
 <devices><graphics supported="yes"><enum name="type"><value>vnc</value><value>spice</value></enum></graphics>
 <video supported="yes"><enum name="modelType"><value>vga</value><value>qxl</value><value>virtio</value><value>bochs</value></enum></video>
@@ -201,6 +242,14 @@ func (m *mockDriver) NodeDevices(context.Context) ([]string, error) {
 		`<device><name>usb_1_4</name><driver><name>usb</name></driver><capability type="usb_device"><bus>1</bus><device>4</device><product id="0x5591">Ultra Fit</product><vendor id="0x0781">SanDisk Corp.</vendor></capability></device>`,
 		`<device><name>usb_1_7</name><driver><name>usb</name></driver><capability type="usb_device"><bus>1</bus><device>7</device><product id="0x0030">Zigbee 3.0 USB Dongle</product><vendor id="0x10c4">Silicon Labs</vendor></capability></device>`,
 	}, nil
+}
+
+// HostInterfaces: gamma has no br0, so VMs bridged there can't move to it.
+func (m *mockDriver) HostInterfaces(context.Context) ([]string, error) {
+	if m.h.name == "gamma" {
+		return []string{"lo", "enp1s0", "virbr0"}, nil
+	}
+	return []string{"lo", "enp1s0", "br0", "virbr0"}, nil
 }
 
 func (m *mockDriver) DomainXML(_ context.Context, name string, inactive bool) (string, error) {

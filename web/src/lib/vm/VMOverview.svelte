@@ -25,7 +25,7 @@
 
 <div class="grid">
 	<div class="xs-6 lg-3">
-		<StatTile label="CPU" icon="cpu" value={up ? pct(last?.cpu ?? vm.cpuPercent) : '–'} sub="{vm.vcpus} vCPU{vm.vcpus === 1 ? '' : 's'} · {vm.cpuMode || 'default'}" trend={up ? recent((p) => p.cpu) : undefined} trendMax={100} />
+		<StatTile label="CPU" icon="cpu" value={up ? pct(last?.cpu ?? vm.cpuPercent) : '–'} sub="{vm.vcpus} vCPU{vm.vcpus === 1 ? '' : 's'} · {vm.cpuMode === 'custom' ? vm.cpuModel : vm.cpuMode || 'default'}" trend={up ? recent((p) => p.cpu) : undefined} trendMax={100} />
 	</div>
 	<div class="xs-6 lg-3">
 		<StatTile label="Memory" icon="memory" value={up && last?.memUsed ? bytes(last.memUsed) : bytes(vm.memoryBytes)} sub={up && memPct !== undefined ? `${pct(memPct, 0)} of ${bytes(vm.memoryBytes)}` : 'allocated'} trend={up ? recent((p) => (p.memTotal ? (p.memUsed / p.memTotal) * 100 : 0)) : undefined} trendMax={100} />
@@ -46,7 +46,7 @@
 			<dt>Machine</dt><dd class="mono">{vm.arch} · {vm.machine}</dd>
 			<dt>Firmware</dt>
 			<dd>{vm.firmware === 'efi' ? 'UEFI' : 'BIOS'}{#if vm.secureBoot} · Secure Boot{/if}{#if vm.tpm} · TPM {vm.tpm}{/if}</dd>
-			<dt>CPU</dt><dd>{cfg.vcpus} of max {cfg.maxVcpus} vCPUs · {cfg.cpuMode || 'default model'}</dd>
+			<dt>CPU</dt><dd>{cfg.vcpus} of max {cfg.maxVcpus} vCPUs · {cfg.cpuMode === 'custom' ? `model ${cfg.cpuModel}` : cfg.cpuMode || 'default model'}</dd>
 			<dt>Memory</dt><dd>{bytes(cfg.memoryBytes)} (max {bytes(cfg.maxMemoryBytes)}){#if cfg.sharedMemory} · shared{/if}</dd>
 			<dt>Boot order</dt><dd>{vm.bootOrder.length ? vm.bootOrder.join(' → ') : 'per device'}</dd>
 			<dt>Guest agent</dt>

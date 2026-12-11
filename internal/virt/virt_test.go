@@ -255,3 +255,43 @@ func TestApplyMachine(t *testing.T) {
 		t.Error("empty machine type accepted")
 	}
 }
+
+func TestApplyCPUModel(t *testing.T) {
+	d := &libvirtxml.Domain{CPU: &libvirtxml.DomainCPU{Mode: "host-passthrough", Topology: &libvirtxml.DomainCPUTopology{Sockets: 1, Cores: 2, Threads: 1}}}
+	model := "IvyBridge-IBRS"
+	if err := ApplySettings(d, Settings{CPUModel: &model}); err != nil {
+		t.Fatal(err)
+	}
+	c := d.CPU
+	if c.Mode != "custom" || c.Match != "exact" || c.Model == nil || c.Model.Value != model || c.Model.Fallback != "forbid" {
+		t.Errorf("custom CPU: %+v %+v", c, c.Model)
+	}
+	if c.Topology == nil || c.Topology.Cores != 2 {
+		t.Error("the topology was lost")
+	}
+	if got := Detail(d); got.CPUMode != "custom" || got.CPUModel != model {
+		t.Errorf("detail: %s %s", got.CPUMode, got.CPUModel)
+	}
+	mode := "host-passthrough"
+	if err := ApplySettings(d, Settings{CPUMode: &mode}); err != nil || d.CPU.Model != nil || d.CPU.Mode != mode {
+		t.Errorf("back to passthrough: %v %+v", err, d.CPU)
+	}
+	custom, empty, bad := "custom", "", "Ivy<Bridge"
+	for _, s := range []Settings{{CPUMode: &custom}, {CPUMode: &custom, CPUModel: &empty}, {CPUModel: &bad}, {CPUMode: &mode, CPUModel: &model}} {
+		if err := ApplySettings(d, s); err == nil {
+			t.Errorf("accepted %+v", s)
+		}
+	}
+}
+
+func TestPendingIgnoresExpandedHostModel(t *testing.T) {
+	inactive := &libvirtxml.Domain{CPU: &libvirtxml.DomainCPU{Mode: "host-model"}}
+	live := &libvirtxml.Domain{CPU: &libvirtxml.DomainCPU{Mode: "custom", Match: "exact", Model: &libvirtxml.DomainCPUModel{Value: "Skylake-Client-IBRS"}}}
+	if p := PendingChanges(live, inactive); len(p) != 0 {
+		t.Errorf("a running host-model VM needs no restart: %v", p)
+	}
+	changed := &libvirtxml.Domain{CPU: &libvirtxml.DomainCPU{Mode: "custom", Model: &libvirtxml.DomainCPUModel{Value: "IvyBridge-IBRS"}}}
+	if p := PendingChanges(live, changed); len(p) != 1 || !strings.Contains(p[0], "IvyBridge-IBRS") {
+		t.Errorf("a new model is pending: %v", p)
+	}
+}

@@ -116,7 +116,7 @@
 		busy = false;
 		if (job) {
 			open = false;
-			toasts.push('info', `${job.title} started`);
+			toasts.push('info', `${job.title} started. Follow it on the VM page or under Tasks.`);
 		}
 	}
 </script>
@@ -207,11 +207,6 @@
 			{#if plan && mode === 'node' && copyStorage !== plan.suggested}
 				<p class="hint">For these disks, <strong>{label[plan.suggested]}</strong> fits better.</p>
 			{/if}
-			{#if mode === 'node' && plan}
-				{#each plan.issues as i, n (n)}
-					<div class="alert" class:warn={i.level === 'warn'} role={i.level === 'error' ? 'alert' : undefined}>{i.msg}</div>
-				{/each}
-			{/if}
 			{#if copyStorage && !plan}
 				<p class="hint">
 					The destination needs a storage pool at the same path (e.g. <code>/var/lib/libvirt/images</code>) with enough free space;
@@ -221,6 +216,24 @@
 				<p class="hint">A shut-off VM's disks can only be copied to a virtdock node. Move them yourself, or pick a node.</p>
 			{/if}
 		</fieldset>
+
+		{#if mode === 'node' && target}
+			<fieldset>
+				<legend>Checks</legend>
+				{#if planBusy && !plan}
+					<p class="muted small">Checking CPU, machine type, networks, storage and placement rules on both nodes…</p>
+				{:else if plan && plan.issues.length === 0}
+					<p class="ok small"><Icon name="circle-check" size={15} /> CPU, machine type, firmware, networks, storage and placement rules all fit {targetName}.</p>
+				{:else if plan}
+					{#each plan.issues as i, n (n)}
+						<div class="alert" class:warn={i.level === 'warn'} role={i.level === 'error' ? 'alert' : undefined}>
+							<Icon name={i.level === 'error' ? 'circle-x' : 'alert'} />
+							<div>{i.msg}</div>
+						</div>
+					{/each}
+				{/if}
+			</fieldset>
+		{/if}
 
 		<fieldset>
 			<legend>Afterwards</legend>
@@ -232,8 +245,9 @@
 		</fieldset>
 
 		<p class="muted note">
-			Peer-to-peer migration: libvirtd on {node.name} connects to the destination directly. Both hosts need a compatible CPU
-			and the same networks/bridges the VM uses.
+			Peer-to-peer migration: libvirtd on {node.name} connects to the destination directly.{mode === 'uri'
+				? ' virtdock cannot check a host outside virtdock: it needs a CPU that runs the VM, and the same networks and bridges.'
+				: ''}
 		</p>
 	{/if}
 
@@ -324,5 +338,15 @@
 	.alert {
 		margin-top: 0.5rem;
 		font-size: 0.8rem;
+	}
+	.small {
+		font-size: 0.8125rem;
+	}
+	.ok {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		margin: 0;
+		color: var(--good-text, var(--good));
 	}
 </style>

@@ -115,23 +115,11 @@ on migration between nodes from different years or distributions.
   with. virtdock creates VMs with `host-passthrough` (the VM sees the host's exact CPU), which
   only migrates between **identical** CPUs. `host-model` is a bit more forgiving but still
   follows the source host. For nodes from different generations, give the VMs that should move a
-  **named model** that every node supports. To find one, list the usable models on each node and
-  pick the newest that appears everywhere:
-
-  ```sh
-  # on each node
-  virsh -c qemu:///system domcapabilities | grep "usable='yes'" | sed 's/.*>\(.*\)<.*/\1/'
-  ```
-
-  For example, an Ivy Bridge node (2012) and a Comet Lake node (2020) share `IvyBridge-IBRS`.
-  The settings form can't pick a named model yet; set it in the VM's **XML definition** (VM →
-  Settings) while it's shut off, replacing the `<cpu …>` element with:
-
-  ```xml
-  <cpu mode='custom' match='exact' check='partial'>
-    <model fallback='forbid'>IvyBridge-IBRS</model>
-  </cpu>
-  ```
+  **named model** that every node supports: **Settings → General → CPU model → Named model**.
+  The list shows which nodes can run each model and recommends the newest one all of them
+  share; for example, an Ivy Bridge node (2012) and a Comet Lake node (2020) share
+  `IvyBridge-IBRS`. On a running VM the change applies after the next shutdown and start. New
+  VMs can get a named model in the create form.
 
   The VM loses CPU features newer than that model, which most workloads don't notice. Moving a
   **shut-off** VM has no CPU requirement: it starts fresh on the new CPU.
@@ -152,6 +140,25 @@ on migration between nodes from different years or distributions.
   target needs a pool at the same path
   ([node setup, step 4](node-setup.md#4-create-a-default-network-and-storage-pool) does that for
   `/var/lib/libvirt/images`).
+
+virtdock checks all of these when you open the migrate dialog, under **Checks**: the CPU, the
+machine type and firmware, the networks and bridges, the storage, security labels set by hand,
+and placement rules. An error there means the migration will fail as chosen; the message says
+what to change.
+
+## Keep VMs apart (placement rules)
+
+Some VMs back each other up: the members of a cluster, a primary database and its replica, two
+DNS servers. On one node, they all go down with it. A **placement rule** (Settings → Placement
+rules) keeps its VMs on different nodes:
+
+- **Preferred:** a migration that puts two of them on one node gets a warning, but goes ahead.
+  On a small cluster this still lets maintenance empty a node for a while.
+- **Required:** virtdock refuses such a migration. The maintenance plugin then moves the VM to
+  another node, or shuts it down if there is none.
+
+The rules page shows where each VM is, and when a rule is broken right now (two of its VMs on
+one node), which one to move. VMs are named in a rule; a VM keeps its name when it migrates.
 
 ## Shared storage over NFS
 

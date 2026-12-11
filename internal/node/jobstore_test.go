@@ -1,0 +1,149 @@
+package node
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/virtdock/virtdock/internal/config"
+	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/hv"
+)
+
+func TestDescribeMigration(t *testing.T) {
+	phase, d := describeMigration(hv.MigrateProgress{DiskDone: 1 << 30, DiskTotal: 4 << 30, Speed: 100 << 20})
+	if phase != "disks" || d != "Copying disks: 1.0 GiB of 4.0 GiB at 100.0 MiB/s" {
+		t.Errorf("disks: %s %q", phase, d)
+	}
+	phase, d = describeMigration(hv.MigrateProgress{MemPass: 1, MemRemaining: 2 << 30})
+	if phase != "memory" || d != "Copying memory: 2.0 GiB left" {
+		t.Errorf("memory: %s %q", phase, d)
+	}
+	_, d = describeMigration(hv.MigrateProgress{MemPass: 5, MemRemaining: 300 << 20, Speed: 100 << 20, DirtyRate: 95 << 20})
+	if !strings.Contains(d, "pass 5") || !strings.Contains(d, "almost as fast") {
+		t.Errorf("busy guest: %q", d)
+	}
+}
+
+// waitSaved waits until the task history on disk has the job, so the test's
+// temp dir is not removed while the manager still writes to it.
+func waitSaved(t *testing.T, m *Manager, id string) {
+	t.Helper()
+	waitFor(t, "job "+id+" to be saved", 5*time.Second, func() bool {
+		b, err := os.ReadFile(m.jobsPath())
+		_, tmp := os.Stat(m.jobsPath() + ".tmp")
+		return err == nil && strings.Contains(string(b), `"`+id+`"`) && os.IsNotExist(tmp)
+	})
+}
+
+func TestJobHistoryPersists(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := NewManager(cfg, events.New(10))
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	j := m.RunJob("test", "Quick job", JobUser{Name: "alice"}, "", func(context.Context, *JobCtl) error { return nil })
+	waitSaved(t, m, j.ID)
+
+	// A job that was running when virtdock stopped.
+	b, _ := os.ReadFile(m.jobsPath())
+	var saved []Job
+	_ = json.Unmarshal(b, &saved)
+	saved = append(saved, Job{ID: "job-7", Kind: "migrate", Title: "Migrate x", Status: "running", Started: time.Now()})
+	b, _ = json.Marshal(saved)
+	if err := os.WriteFile(m.jobsPath(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	m2 := NewManager(cfg, events.New(10))
+	if err := m2.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	jobs := m2.Jobs()
+	if len(jobs) != 2 || jobs[1].ID != j.ID || jobs[1].User != "alice" || jobs[1].Status != "done" {
+		t.Fatalf("history after restart: %+v", jobs)
+	}
+	if jobs[0].Status != "failed" || !strings.Contains(jobs[0].Error, "interrupted") {
+		t.Errorf("running job after restart: %+v", jobs[0])
+	}
+	next := m2.RunJob("test", "Next", JobUser{}, "", func(context.Context, *JobCtl) error { return nil })
+	if next.ID != "job-8" {
+		t.Errorf("new job id %s collides with the history", next.ID)
+	}
+	waitSaved(t, m2, next.ID)
+}
+
+func TestMigrationReportsProgress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the mock migration takes a few seconds")
+	}
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.PollInterval = config.Duration{Duration: 200 * time.Millisecond}
+	cfg.Nodes = []config.NodeConfig{
+		{ID: "a", Name: "a", URI: "mock://progress-a"},
+		{ID: "b", Name: "b", URI: "mock://progress-b"},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus := events.New(100)
+	m := NewManager(cfg, bus)
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := m.Get("a")
+	waitFor(t, "node a online with VMs", 10*time.Second, func() bool {
+		return a.Summary().Status == StatusOnline && len(a.Domains()) > 0
+	})
+	var vm string
+	for _, d := range a.Domains() {
+		if d.State == "running" {
+			vm = d.Name
+		}
+	}
+	if vm == "" {
+		t.Skip("no running mock VM")
+	}
+
+	var mu sync.Mutex
+	phases := map[string]bool{}
+	sub, unsub := bus.Subscribe()
+	defer unsub()
+	go func() {
+		for ev := range sub {
+			if j, ok := ev.Data.(Job); ok && j.Kind == "migrate" {
+				mu.Lock()
+				phases[j.Phase] = true
+				mu.Unlock()
+			}
+		}
+	}()
+	job, err := m.Migrate("a", vm, MigrateRequest{Target: "b", Live: true, Persistent: true}, JobUser{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Domain != vm || job.Target != "b" || job.Phase != "preparing" {
+		t.Errorf("new job: %+v", job)
+	}
+	waitFor(t, "migration to finish", 15*time.Second, func() bool {
+		for _, j := range m.Jobs() {
+			if j.ID == job.ID {
+				return j.Status != "running"
+			}
+		}
+		return false
+	})
+	waitSaved(t, m, job.ID)
+	mu.Lock()
+	defer mu.Unlock()
+	if !phases["memory"] || !phases["finishing"] {
+		t.Errorf("phases seen: %v", phases)
+	}
+}
