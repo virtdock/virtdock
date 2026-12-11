@@ -92,7 +92,11 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - uses: azure/setup-helm@v5
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev
+      - run: |
+          # The runner image ships with Microsoft's package source; we don't use it, and when it
+          # fails (e.g. 403) apt-get update fails with it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev
       - run: make precheck
 
   image:
