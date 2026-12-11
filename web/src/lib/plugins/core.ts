@@ -10,6 +10,7 @@ import TerminalTab from '../nodeTabs/TerminalTab.svelte';
 import Networking from '../nodeTabs/Networking.svelte';
 import Firewall from '../nodeTabs/Firewall.svelte';
 import Storage from '../nodeTabs/Storage.svelte';
+import Hardware from '../nodeTabs/Hardware.svelte';
 import { session } from '../stores/session.svelte';
 
 /** Built-in UI, registered through the same API plugins use. */
@@ -32,6 +33,7 @@ export const core: UIPlugin = {
 		ctx.addNodeTab({ id: 'vms', label: 'Virtual machines', icon: 'vm', component: Domains, order: 20 });
 		ctx.addNodeTab({ id: 'networking', label: 'Networking', icon: 'network', component: Networking, order: 22 });
 		ctx.addNodeTab({ id: 'storage', label: 'Storage', icon: 'database', component: Storage, order: 24 });
+		ctx.addNodeTab({ id: 'hardware', label: 'Hardware', icon: 'chip', component: Hardware, order: 25, when: (n) => n.status === 'online' });
 		ctx.addNodeTab({ id: 'firewall', label: 'Firewall', icon: 'shield', component: Firewall, order: 26, when: (n) => n.capabilities.exec });
 		ctx.addNodeTab({ id: 'logs', label: 'Logs', icon: 'logs', component: Logs, order: 30, when: (n) => n.capabilities.exec && session.can('admin') });
 		ctx.addNodeTab({ id: 'terminal', label: 'Terminal', icon: 'terminal', component: TerminalTab, order: 40, when: (n) => n.capabilities.terminal && session.can('admin') });

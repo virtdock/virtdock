@@ -294,6 +294,21 @@ An empty list (no error) is what you want.
 virtdock logs in to the node with an SSH key: the **private** key stays with virtdock, and the
 **public** key goes on the node. You make one key pair and reuse it for every node.
 
+### Adding a node to a virtdock that already manages others?
+
+Then the key pair already exists: don't create a new one, or virtdock (which has the old private
+key) still can't log in. Take the public key from a node virtdock already manages. Each line in
+`authorized_keys` ends with a comment naming where the key was made (`virtdock@talos`,
+`virtdock@<hostname>`…), and `ssh-keygen -lf` lists them:
+
+```sh
+# on a node virtdock already manages
+sudo ssh-keygen -lf ~virtdock/.ssh/authorized_keys   # find virtdock's line by its comment
+sudo cat ~virtdock/.ssh/authorized_keys              # copy that line
+```
+
+Then skip to [Install the public key on the node](#install-the-public-key-on-the-node).
+
 ### Create the key pair (once, not per node)
 
 Where the key lives depends on how virtdock runs. **Open only the block that matches your setup**;
@@ -381,7 +396,13 @@ sudo install -d -m 700 -o virtdock -g virtdock ~virtdock/.ssh
 echo "$PUBKEY" | sudo tee -a ~virtdock/.ssh/authorized_keys
 sudo chown virtdock:virtdock ~virtdock/.ssh/authorized_keys
 sudo chmod 600 ~virtdock/.ssh/authorized_keys
+sudo ssh-keygen -lf ~virtdock/.ssh/authorized_keys     # every key the node accepts, one per line
 ```
+
+Always add keys with `tee -a` (append), as above, rather than in an editor: the file often holds
+several keys (virtdock's, other nodes' root keys for migration, maybe your own), and overwriting
+one locks that machine out without any error. The last command lists them all; check that none
+went missing.
 
 To accept the key only from the virtdock machine, start the line with its address:
 `from="192.168.1.10" ssh-ed25519 AAAA...`. Don't add `command=` or `no-pty`: virtdock needs a
@@ -436,16 +457,33 @@ ssh-keyscan -p "$NODE_PORT" "$NODE" >> "$(dirname "$KEY")/known_hosts"
 ssh-keygen -lf "$(dirname "$KEY")/known_hosts"     # compare with the node's fingerprint
 ```
 
-For Compose, that's `deploy/compose/ssh/known_hosts`, which is what the container reads. For
-Kubernetes, put both files in the Secret, and restart the pod if you created the Secret yourself:
+For Compose, that's `deploy/compose/ssh/known_hosts`, which is what the container reads.
+
+For Kubernetes, the **first** time, put both files in the Secret:
 
 ```sh
 # on your computer, in the virtdock-ssh folder
 kubectl -n virtdock create secret generic virtdock-ssh \
-  --from-file=id_ed25519=virtdock_ed25519 --from-file=known_hosts=known_hosts \
-  --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n virtdock rollout restart deploy/virtdock
+  --from-file=id_ed25519=virtdock_ed25519 --from-file=known_hosts=known_hosts
 ```
+
+For **every node after that**, add only its host keys to the Secret's `known_hosts`. This keeps
+the private key and the other nodes' entries as they are, and you don't need the private key on
+your computer:
+
+```sh
+# on your computer, with kubectl pointing at the cluster (NODE and NODE_PORT set as before)
+kubectl -n virtdock get secret virtdock-ssh -o jsonpath='{.data.known_hosts}' | base64 -d > known_hosts
+ssh-keyscan -p "$NODE_PORT" "$NODE" 2>/dev/null >> known_hosts
+ssh-keygen -lf known_hosts            # the old nodes plus the new one; compare its fingerprints
+kubectl -n virtdock patch secret virtdock-ssh --type merge \
+  -p "{\"data\":{\"known_hosts\":\"$(base64 < known_hosts | tr -d '\n')\"}}"
+```
+
+No restart is needed: the Secret is mounted as a folder, so Kubernetes updates the file in the
+running pod within about a minute, and virtdock reads `known_hosts` on every connection attempt.
+A node showing `unknown host key` turns green at its next retry. If you installed with the chart's
+`ssh.knownHosts` value instead of your own Secret, add the lines there and run `helm upgrade`.
 
 </details>
 
@@ -774,15 +812,24 @@ sudo test -f /root/.ssh/id_ed25519 || sudo ssh-keygen -t ed25519 -N '' -f /root/
 sudo cat /root/.ssh/id_ed25519.pub
 ```
 
-Add each node's root key to `~virtdock/.ssh/authorized_keys` on the **other** nodes (as in
-step 6), and accept the host keys once from each side. Here one node connects to the other
-directly; virtdock and your computer aren't involved:
+This is root's key in `/root/.ssh`, **not** virtdock's key from step 6 and not the `virtdock`
+user's own: libvirtd runs as root, so that's the key it offers. Its comment is `root@<hostname>`.
+
+Add each node's root key to `~virtdock/.ssh/authorized_keys` on the **other** nodes (append with
+`tee -a`, as in step 6), and accept the host keys once from each side. Here one node connects to
+the other directly; virtdock and your computer aren't involved:
 
 ```sh
-# on each node, with PEER set to the other node's name (on hv1: PEER=hv2.lan, on hv2: PEER=hv1.lan)
+# on each node, with PEER set to the other node's address (on hv1: PEER=hv2.lan, on hv2: PEER=hv1.lan)
 PEER=hv2.lan
-sudo ssh "virtdock@$PEER" true      # answer yes if the fingerprint matches; no output means it works
+sudo virsh -c "qemu+ssh://virtdock@$PEER/system" list --all   # answer yes if the fingerprint matches
 ```
+
+That's the same connection a migration makes, so a VM list (even an empty one) means this
+direction works. Run it on both nodes: each direction needs its own key. If it asks for
+`virtdock@...'s password`, the peer doesn't have this node's root key; compare
+`sudo ssh-keygen -lf /root/.ssh/id_ed25519.pub` here with `sudo ssh-keygen -lf
+~virtdock/.ssh/authorized_keys` on the peer.
 
 Then tell virtdock to use that user for each node, in the node's settings or the config:
 
@@ -799,9 +846,13 @@ nodes:
 Also:
 
 - **Firewall:** live migration sends the VM's memory directly between the QEMU processes on
-  TCP ports **49152–49215**. Open them between the nodes:
+  TCP ports **49152–49215**. Open them on every node that receives VMs:
   `sudo firewall-cmd --permanent --add-port=49152-49215/tcp && sudo firewall-cmd --reload`.
-- **Names:** the nodes must resolve each other's hostnames.
+  Debian's and Fedora Server's default zone only allows SSH; Fedora Workstation's already allows
+  1025–65535. `sudo firewall-cmd --list-all` shows what the zone of the node's interface allows.
+- **Names:** the nodes must resolve each other's hostnames. If they don't (a host called
+  `fedora` or `debian` usually doesn't), use addresses in `migrationURI`:
+  `qemu+ssh://virtdock@192.168.1.12/system`.
 - **CPUs:** live migration between different CPU generations needs a CPU model both support. The
   default `host-model` usually works between similar machines; use a named model (e.g.
   `x86-64-v3`) for mixed hardware.
@@ -836,7 +887,10 @@ virtdock's log: `journalctl -u virtdock` on the virtdock machine for the package
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
-| `unknown host key for hv1.lan:22` | The node's host key isn't trusted yet. Record it as in step 6, or set `ssh.acceptNewHostKeys: true`. |
+| `unknown host key for hv1.lan:22` | The node's host key isn't trusted yet. Record it as in step 6 (for Kubernetes, patch the Secret's `known_hosts`; no restart needed), or set `ssh.acceptNewHostKeys: true`. |
+| `unable to authenticate` on a node added to an existing virtdock | The node has a key, but not the one virtdock uses. Copy virtdock's line from a node that works (step 6, "Adding a node to a virtdock that already manages others"). |
+| Step 9 test asks for `virtdock@...'s password` | The peer doesn't accept this node's **root** key; the `virtdock` user's or virtdock's key doesn't count here. Compare fingerprints as described in step 9. |
+| A machine that used to log in gets `Permission denied (publickey)` | Its line in `~virtdock/.ssh/authorized_keys` was overwritten, often while adding another key in an editor. List the keys with `sudo ssh-keygen -lf ~virtdock/.ssh/authorized_keys` and add it back with `tee -a`. |
 | `host key for hv1.lan:22 CHANGED (possible MITM)` | If you didn't just reinstall the node, find out why before going on. If you did, it has a new host key: remove the old line from virtdock's `known_hosts` (`ssh-keygen -R hv1.lan -f <file>`) and accept the new one. |
 | `ssh` asks for `virtdock@hv1.lan's password` | The private key wasn't used: you ran the test on the node instead of where the private key is, or the key file doesn't exist (`Identity file ... not accessible`). The `virtdock` user has no password, so a password never works. |
 | `unable to authenticate` (in virtdock) | The public key isn't in `~virtdock/.ssh/authorized_keys`, or the file or `.ssh` is writable by others (sshd then ignores it). Check `sudo journalctl -u ssh -n 20` (`sshd` on Fedora) on the node. |

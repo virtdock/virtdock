@@ -50,6 +50,8 @@ var operatorReads = map[string]bool{
 	"GET /api/nodes/{id}/domains/{name}/vnc":    true,
 	"GET /api/nodes/{id}/domains/{name}/serial": true,
 	"GET /api/nodes/{id}/domains/{name}/xml":    true,
+	// Only useful to someone who can migrate; lists both hosts' disk paths.
+	"GET /api/nodes/{id}/domains/{name}/migrate-plan": true,
 }
 
 // requiredRole is the least role that may call a route.

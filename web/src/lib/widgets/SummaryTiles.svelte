@@ -13,6 +13,7 @@
 	});
 	const memUsed = $derived(online.reduce((a, n) => a + (n.latest?.memUsed ?? 0), 0));
 	const memTotal = $derived(online.reduce((a, n) => a + (n.latest?.memTotal ?? n.info?.memoryBytes ?? 0), 0));
+	const memAssigned = $derived(online.reduce((a, n) => a + (n.domains.memAssigned ?? 0), 0));
 
 	const last = (arr: { v: number }[], n = 60) => arr.slice(-n).map((p) => p.v);
 	const cpuTrend = $derived(last(aggregate(live.history, online, (p) => p.cpu)));
@@ -32,6 +33,6 @@
 		<StatTile label="CPU (all nodes)" icon="cpu" value={pct(cpu)} sub="{cores} cores" trend={cpuTrend} trendMax={100} />
 	</div>
 	<div class="xs-6 lg-3">
-		<StatTile label="Memory used" icon="memory" value={bytes(memUsed)} sub="of {bytes(memTotal)} ({pct(memTotal ? (memUsed / memTotal) * 100 : undefined, 0)})" trend={memTrend} trendMax={memTotal || undefined} />
+		<StatTile label="Memory used" icon="memory" value={bytes(memUsed)} sub="of {bytes(memTotal)} ({pct(memTotal ? (memUsed / memTotal) * 100 : undefined, 0)}) · {bytes(memAssigned)} assigned to VMs" trend={memTrend} trendMax={memTotal || undefined} />
 	</div>
 </div>

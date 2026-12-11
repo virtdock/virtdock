@@ -202,6 +202,17 @@ func (m *mockDriver) Migrate(ctx context.Context, name string, opts MigrateOptio
 		src.mu.Unlock()
 		return fmt.Errorf("live migration requires a running domain")
 	}
+	if ok && opts.ColdCopy {
+		if d.State != "shutoff" && d.State != "crashed" {
+			src.mu.Unlock()
+			return fmt.Errorf("the VM is running; migrate it live instead")
+		}
+		if opts.CopyStorage == "" {
+			src.mu.Unlock()
+			return fmt.Errorf("moving a shut-off VM with its disks needs copy storage")
+		}
+		d.State = "paused" // like libvirt: started paused, arrives paused
+	}
 	src.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("domain %q not found", name)
@@ -216,6 +227,7 @@ func (m *mockDriver) Migrate(ctx context.Context, name string, opts MigrateOptio
 	src.emit(name, "stopped")
 	src.mu.Unlock()
 	dst.mu.Lock()
+	d.Autostart = false // libvirt doesn't migrate the autostart flag
 	dst.domains[name] = d
 	dst.emit(name, "started")
 	dst.mu.Unlock()

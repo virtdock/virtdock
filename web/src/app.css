@@ -421,6 +421,10 @@ textarea.input {
 	border-color: color-mix(in oklab, var(--accent) 40%, var(--border));
 	background: color-mix(in oklab, var(--accent) 8%, var(--surface));
 }
+.alert.warn {
+	border-color: color-mix(in oklab, var(--warning) 45%, var(--border));
+	background: color-mix(in oklab, var(--warning) 10%, var(--surface));
+}
 
 .empty {
 	padding: 2rem 1rem;

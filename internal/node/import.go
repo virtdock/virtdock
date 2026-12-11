@@ -257,12 +257,14 @@ func qcow2SelfContained(h []byte) error {
 	return nil
 }
 
-func humanBytes(b int64) string {
+// humanBytes formats a byte count as "1.5 GiB". Generic so unsigned sizes
+// (pool capacities) needn't be converted to int64 first.
+func humanBytes[T int64 | uint64](b T) string {
 	const unit = 1024
 	if b < unit {
 		return fmt.Sprintf("%d B", b)
 	}
-	div, exp := int64(unit), 0
+	div, exp := T(unit), 0
 	for x := b / unit; x >= unit; x /= unit {
 		div *= unit
 		exp++

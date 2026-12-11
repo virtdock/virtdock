@@ -57,6 +57,12 @@ type MigrateOptions struct {
 	// CopyStorage copies non-shared disks to the destination: "" (shared
 	// storage), "all" (full copy) or "inc" (only data above a shared backing image).
 	CopyStorage string
+	// ColdCopy moves a shut-off domain together with its disks: the domain is
+	// started paused (the guest never runs, so its disks don't change),
+	// migrated with CopyStorage, and arrives paused on the destination, where
+	// the caller turns it off again. If the migration fails, the source domain
+	// is turned off again. Requires CopyStorage.
+	ColdCopy bool
 }
 
 // Actions supported by DomainAction.

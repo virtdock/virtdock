@@ -167,6 +167,17 @@ func (m *mockDriver) DomainCapabilities(context.Context, string, string, string)
 <tpm supported="yes"><enum name="model"><value>tpm-tis</value><value>tpm-crb</value></enum><enum name="backendModel"><value>passthrough</value><value>emulator</value></enum></tpm></devices></domainCapabilities>`, nil
 }
 
+func (m *mockDriver) Sysinfo(context.Context) (string, error) {
+	return `<sysinfo type='smbios'>
+<bios><entry name='vendor'>Mockwerk</entry><entry name='version'>1.4.2</entry><entry name='date'>03/14/2025</entry></bios>
+<system><entry name='manufacturer'>Mockwerk</entry><entry name='product'>MW-1</entry><entry name='version'>Hypervisor Appliance</entry><entry name='family'>Not Specified</entry><entry name='serial'>MW1-0042</entry></system>
+<processor><entry name='socket_destination'>CPU0</entry><entry name='family'>Ryzen 9</entry><entry name='manufacturer'>Advanced Micro Devices, Inc.</entry><entry name='version'>AMD Ryzen 9 7950X 16-Core Processor</entry><entry name='max_speed'>5700 MHz</entry></processor>
+<memory_device><entry name='size'>32 GiB</entry><entry name='form_factor'>DIMM</entry><entry name='locator'>DIMM_A1</entry><entry name='bank_locator'>BANK 0</entry><entry name='type'>DDR5</entry><entry name='speed'>4800 MT/s</entry><entry name='manufacturer'>Kingston</entry><entry name='part_number'>KF548C38-32</entry></memory_device>
+<memory_device><entry name='size'>32 GiB</entry><entry name='form_factor'>DIMM</entry><entry name='locator'>DIMM_B1</entry><entry name='bank_locator'>BANK 1</entry><entry name='type'>DDR5</entry><entry name='speed'>4800 MT/s</entry><entry name='manufacturer'>Kingston</entry><entry name='part_number'>KF548C38-32</entry></memory_device>
+<memory_device><entry name='size'>No Module Installed</entry><entry name='locator'>DIMM_A2</entry></memory_device>
+</sysinfo>`, nil
+}
+
 func (m *mockDriver) NodeDevices(context.Context) ([]string, error) {
 	return []string{
 		`<device><name>pci_0000_01_00_0</name><driver><name>vfio-pci</name></driver><capability type="pci"><class>0x030000</class><domain>0</domain><bus>1</bus><slot>0</slot><function>0</function><product id="0x2684">AD102 [GeForce RTX 4090]</product><vendor id="0x10de">NVIDIA Corporation</vendor><iommuGroup number="14"/></capability></device>`,

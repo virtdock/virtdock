@@ -1,18 +1,35 @@
 <script lang="ts">
-	import type { NodeSummary } from '../api';
+	import { api, type Hardware, type NodeSummary } from '../api';
+	import RangePicker from '../components/RangePicker.svelte';
 	import StatTile from '../components/StatTile.svelte';
 	import TimeChart from '../components/TimeChart.svelte';
 	import { bytes, duration, pct, rate } from '../format';
 	import { live } from '../stores/live.svelte';
+	import { timeRange } from '../stores/range.svelte';
 
 	let { node }: { node: NodeSummary } = $props();
+	const range = $derived(timeRange.minutes);
 
-	const ranges = [
-		{ id: 5, label: '5m' },
-		{ id: 15, label: '15m' },
-		{ id: 60, label: '1h' }
-	];
-	let range = $state(15);
+	// Hardware doesn't change while we look at it: fetch once per node.
+	let hw = $state<Hardware | null>(null);
+	$effect(() => {
+		const id = node.id;
+		const online = node.status === 'online';
+		if (!online) return;
+		api.hardware(id).then(
+			(h) => {
+				if (node.id === id) hw = h;
+			},
+			() => {}
+		);
+	});
+	const cpuName = $derived(hw?.cpus[0]?.model);
+	const system = $derived(hw ? [hw.system.vendor, hw.system.product, hw.system.version].filter(Boolean).join(' ') : '');
+
+	// What the VMs have been given, against what the host has.
+	const memTotal = $derived(node.latest?.memTotal ?? node.info?.memoryBytes ?? 0);
+	const assignedPct = $derived(memTotal ? (node.domains.memAssigned / memTotal) * 100 : undefined);
+	const threads = $derived(node.info?.cpus ?? 0);
 
 	// The chart always spans the selected window, even when less history
 	// has been collected, so switching ranges is visible immediately.
@@ -41,16 +58,15 @@
 		<StatTile label="Load average" icon="activity" value={node.load[0].toFixed(2)} sub="5m {node.load[1].toFixed(2)} · 15m {node.load[2].toFixed(2)}" trend={recent((p) => p.load1)} />
 	</div>
 	<div class="xs-6 lg-3">
-		<StatTile label="Uptime" icon="clock" value={duration(node.uptime)} sub="{node.domains.running} of {node.domains.total} VMs running" />
+		<StatTile label="Assigned to VMs" icon="vm" value={bytes(node.domains.memAssigned)}
+			sub="{pct(assignedPct, 0)} of memory · {node.domains.vcpusAssigned} vCPUs on {threads} threads" />
 	</div>
 
-	<div class="filters">
-		<span class="muted">Time range</span>
-		<div class="seg" role="radiogroup" aria-label="Time range">
-			{#each ranges as r (r.id)}
-				<button role="radio" aria-checked={range === r.id} class:on={range === r.id} onclick={() => (range = r.id)}>{r.label}</button>
-			{/each}
-		</div>
+	<div class="range-row">
+		<RangePicker />
+		<span class="muted vm-note">
+			Up {duration(node.uptime)} · {node.domains.running} of {node.domains.total} VMs running · all {node.domains.total} VMs would need {bytes(node.domains.memDefined)} and {node.domains.vcpusDefined} vCPUs
+		</span>
 	</div>
 
 	<div class="card lg-6">
@@ -75,8 +91,9 @@
 		<div class="card-header"><h2 class="card-title">Host</h2></div>
 		<dl class="info">
 			<dt>Hostname</dt><dd>{info?.hostname ?? '–'}</dd>
+			{#if system}<dt>System</dt><dd>{system}</dd>{/if}
 			<dt>Address</dt><dd class="mono">{node.endpoint.user ? node.endpoint.user + '@' : ''}{node.endpoint.host ?? '–'}{node.endpoint.port && node.endpoint.port !== '22' ? ':' + node.endpoint.port : ''} <span class="badge">{node.endpoint.kind}</span></dd>
-			<dt>CPU</dt><dd>{info ? `${info.model}, ${info.sockets} socket · ${info.cores} cores · ${info.threads} threads` : '–'}</dd>
+			<dt>CPU</dt><dd>{info ? `${cpuName ?? info.model}, ${info.sockets} socket · ${info.cores} cores · ${info.threads} threads` : '–'}</dd>
 			<dt>Memory</dt><dd>{bytes(info?.memoryBytes)}</dd>
 			<dt>Hypervisor</dt><dd>{info ? `${info.hypervisor} ${info.hypervisorVersion}` : '–'}</dd>
 			<dt>libvirt</dt><dd>{info?.libvirtVersion ?? '–'}</dd>
@@ -88,3 +105,15 @@
 		</dl>
 	</div>
 </div>
+
+<style>
+	.range-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1.25rem;
+	}
+	.vm-note {
+		font-size: 0.8125rem;
+	}
+</style>

@@ -26,6 +26,33 @@ func (s *Server) hostRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, nets)
 	}))
 	mux.HandleFunc("POST "+p+"/networks", s.withExt(short, s.handleNetworkCreate))
+	// Hardware inventory (system, BIOS, CPUs, memory modules, PCI). Either
+	// source may fail on its own (e.g. no SMBIOS in a nested VM); return
+	// what there is and say what's missing.
+	mux.HandleFunc("GET "+p+"/hardware", s.withExt(short, func(w http.ResponseWriter, r *http.Request, ctx context.Context, n *node.Node, x hv.ExtDriver) {
+		var notes []string
+		si, err := x.Sysinfo(ctx)
+		if err != nil {
+			notes = append(notes, "system, CPU and memory details unavailable: "+err.Error())
+		}
+		devs, err := x.NodeDevices(ctx)
+		if err != nil {
+			notes = append(notes, "PCI devices unavailable: "+err.Error())
+		}
+		hw, err := virt.ParseHardware(si, devs)
+		if err != nil {
+			notes = append(notes, err.Error())
+		}
+		if hw.BIOS == (virt.HWBIOS{}) {
+			if v, ver, d, err := n.BIOSFromDMI(ctx); err == nil {
+				hw.BIOS = virt.HWBIOS{Vendor: v, Version: ver, Date: d}
+			}
+		}
+		writeJSON(w, http.StatusOK, struct {
+			virt.Hardware
+			Notes []string `json:"notes"`
+		}{hw, append([]string{}, notes...)})
+	}))
 	// Image import: check a name, upload a file (streamed; no timeout), or
 	// download a URL in a background job.
 	mux.HandleFunc("GET "+p+"/pools/{pool}/import-check", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {

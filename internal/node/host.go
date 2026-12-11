@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -88,6 +89,24 @@ type LogQuery struct {
 var unitRe = regexp.MustCompile(`^[A-Za-z0-9@._:-]+$`)
 
 // Logs reads the systemd journal of the node, newest first.
+// BIOSFromDMI reads the BIOS vendor, version and date from sysfs, which
+// every user may read. It fills in for hosts whose libvirt sysinfo has no
+// <bios> section.
+func (n *Node) BIOSFromDMI(ctx context.Context) (vendor, version, date string, err error) {
+	if !n.capabilities().Exec {
+		return "", "", "", errors.New("this node doesn't run commands")
+	}
+	out, err := n.t.Exec(ctx, "cat /sys/class/dmi/id/bios_vendor /sys/class/dmi/id/bios_version /sys/class/dmi/id/bios_date")
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) != 3 {
+		if err == nil {
+			err = errors.New("unexpected output")
+		}
+		return "", "", "", err
+	}
+	return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2]), nil
+}
+
 func (n *Node) Logs(ctx context.Context, q LogQuery) ([]events.Entry, error) {
 	if q.Lines <= 0 || q.Lines > 1000 {
 		q.Lines = 100

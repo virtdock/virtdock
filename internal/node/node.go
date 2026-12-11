@@ -48,6 +48,14 @@ type Capabilities struct {
 type DomainCounts struct {
 	Total   int `json:"total"`
 	Running int `json:"running"`
+	// MemAssigned and VCPUsAssigned are what the running (and paused) VMs
+	// have been given: their current memory, not what the guests use.
+	MemAssigned   uint64 `json:"memAssigned"`
+	VCPUsAssigned int    `json:"vcpusAssigned"`
+	// MemDefined and VCPUsDefined count every defined VM at its maximum: what
+	// the host would need if all of them ran at once.
+	MemDefined   uint64 `json:"memDefined"`
+	VCPUsDefined int    `json:"vcpusDefined"`
 }
 
 // Summary is the API view of a node.
@@ -156,8 +164,14 @@ func (n *Node) Summary() Summary {
 	}
 	for _, d := range n.domains {
 		s.Domains.Total++
+		s.Domains.MemDefined += max(d.MaxMemoryBytes, d.MemoryBytes)
+		s.Domains.VCPUsDefined += d.VCPUs
 		if d.State == "running" {
 			s.Domains.Running++
+		}
+		if d.State == "running" || d.State == "paused" {
+			s.Domains.MemAssigned += d.MemoryBytes
+			s.Domains.VCPUsAssigned += d.VCPUs
 		}
 	}
 	return s

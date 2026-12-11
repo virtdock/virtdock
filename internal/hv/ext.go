@@ -94,6 +94,9 @@ type ExtDriver interface {
 	Capabilities(ctx context.Context) (string, error)
 	DomainCapabilities(ctx context.Context, arch, machine, virtType string) (string, error)
 	NodeDevices(ctx context.Context) ([]string, error)
+	// Sysinfo is the host's SMBIOS data as libvirt reports it (<sysinfo>):
+	// BIOS, system, processors and memory modules.
+	Sysinfo(ctx context.Context) (string, error)
 
 	DomainXML(ctx context.Context, name string, inactive bool) (string, error)
 	DefineDomain(ctx context.Context, xml string) error

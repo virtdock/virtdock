@@ -59,6 +59,16 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 	const p = "/api/nodes/{id}/domains/{name}"
 	short, long := 30*time.Second, 3*time.Minute
 	mux.HandleFunc("GET "+p, s.withExt(short, s.handleDomainDetail))
+	mux.HandleFunc("GET "+p+"/migrate-plan", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
+		ctx, cancel := context.WithTimeout(r.Context(), short)
+		defer cancel()
+		plan, err := s.nodes.MigratePlan(ctx, n.ID(), r.PathValue("name"), r.URL.Query().Get("target"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, plan)
+	}))
 	mux.HandleFunc("PATCH "+p, s.withExt(short, s.handleDomainSettings))
 	mux.HandleFunc("DELETE "+p, s.withExt(long, s.handleDomainDelete))
 	mux.HandleFunc("GET "+p+"/xml", s.withExt(short, s.handleDomainXML))

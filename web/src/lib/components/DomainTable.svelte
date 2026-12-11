@@ -45,7 +45,10 @@
 		switch (d.state) {
 			case 'shutoff':
 			case 'crashed':
-				return [{ id: 'start', label: 'Start', icon: 'play' }];
+				return [
+					{ id: 'start', label: 'Start', icon: 'play' },
+					{ id: 'migrate', label: 'Migrate', icon: 'migrate' }
+				];
 			case 'running':
 				return [
 					{ id: 'shutdown', label: 'Shut down', icon: 'power' },

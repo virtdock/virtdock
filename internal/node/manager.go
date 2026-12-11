@@ -378,13 +378,31 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 	if err != nil {
 		return Job{}, err
 	}
+	cur, _ := src.Domain(domain)
+	// A shut-off VM whose disks should be copied is moved "cold": started
+	// paused, migrated with its storage, then turned off on the target. That
+	// last step needs the target's connection, so only for virtdock nodes.
+	cold := (cur.State == "shutoff" || cur.State == "crashed") && req.CopyStorage != ""
+	if cold && dst == nil {
+		return Job{}, errors.New("copying the disks of a shut-off VM needs a target node in virtdock, not a destination URI")
+	}
 	title := fmt.Sprintf("Migrate %s: %s → %s", domain, src.cfg.Name, destName)
+	if cold {
+		title = fmt.Sprintf("Move %s with its disks: %s → %s", domain, src.cfg.Name, destName)
+	}
 	return m.startJob("migrate", title, user, srcID, func(ctx context.Context, _ *JobCtl) error {
 		m.bus.Log("info", srcID, "virtdock", title+" ("+destURI+")")
-		err := drv.Migrate(ctx, domain, hv.MigrateOptions{
+		opts := hv.MigrateOptions{
 			DestURI: destURI, Live: req.Live, Persistent: req.Persistent, UndefineSource: req.UndefineSource,
 			CopyStorage: req.CopyStorage,
-		})
+		}
+		if cold {
+			opts.ColdCopy, opts.Live, opts.Persistent = true, false, true
+		}
+		err := drv.Migrate(ctx, domain, opts)
+		if err == nil && dst != nil {
+			m.afterMigrate(ctx, dst, domain, cur, cold, opts.Persistent)
+		}
 		if err != nil {
 			m.bus.Log("error", srcID, "virtdock", title+" failed: "+err.Error())
 		} else {
@@ -396,6 +414,29 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		}
 		return err
 	}), nil
+}
+
+// afterMigrate finishes a migration on the target node: a VM moved cold
+// arrives paused and is turned off again, and the source's autostart setting
+// is carried over (libvirt doesn't migrate it).
+func (m *Manager) afterMigrate(ctx context.Context, dst *Node, domain string, was hv.Domain, cold, persistent bool) {
+	ddrv, err := dst.driver()
+	if err != nil {
+		m.bus.Log("warn", dst.cfg.ID, "virtdock", fmt.Sprintf("%s was migrated, but the target is unreachable to finish up: %v", domain, err))
+		return
+	}
+	if cold {
+		if err := ddrv.DomainAction(ctx, domain, "forceoff"); err != nil {
+			m.bus.Log("warn", dst.cfg.ID, "virtdock", fmt.Sprintf("%s was copied but is still paused on %s; turn it off: %v", domain, dst.cfg.Name, err))
+		}
+	}
+	if persistent && was.Autostart {
+		if ext, err := hv.Ext(ddrv); err == nil {
+			if err := ext.SetAutostart(ctx, domain, true); err != nil {
+				m.bus.Log("warn", dst.cfg.ID, "virtdock", fmt.Sprintf("couldn't turn on autostart for %s on %s: %v", domain, dst.cfg.Name, err))
+			}
+		}
+	}
 }
 
 // migrateURIParams are the libvirt URI parameters accepted in a

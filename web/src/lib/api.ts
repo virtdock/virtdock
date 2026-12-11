@@ -43,7 +43,16 @@ export interface NodeSummary {
 	latest?: MetricPoint;
 	uptime?: number;
 	load: [number, number, number];
-	domains: { total: number; running: number };
+	domains: {
+		total: number;
+		running: number;
+		/** Memory and vCPUs given to running (and paused) VMs, not what the guests use. */
+		memAssigned: number;
+		vcpusAssigned: number;
+		/** Every defined VM at its maximum: what all of them would need if started. */
+		memDefined: number;
+		vcpusDefined: number;
+	};
 	capabilities: { exec: boolean; terminal: boolean; migrate: boolean };
 }
 
@@ -67,6 +76,42 @@ export interface LogEntry {
 	node?: string;
 	source: string;
 	message: string;
+}
+
+/** A host's hardware inventory (GET /api/nodes/{id}/hardware). */
+export interface Hardware {
+	system: { vendor?: string; product?: string; version?: string; family?: string };
+	bios: { vendor?: string; version?: string; date?: string };
+	board: { vendor?: string; product?: string; version?: string };
+	cpus: { socket?: string; model?: string; vendor?: string; family?: string; maxMhz?: number }[];
+	memory: { locator?: string; bank?: string; size: string; type?: string; formFactor?: string; speed?: string; manufacturer?: string; partNumber?: string }[];
+	pci: { address: string; class: string; product?: string; vendor?: string; driver?: string }[];
+	/** What couldn't be read, if anything. */
+	notes: string[];
+}
+
+/** How a VM's disks relate to a migration target (GET …/migrate-plan). */
+export interface MigratePlan {
+	/** The storage mode that fits: '' (shared), 'all' or 'inc'. */
+	suggested: '' | 'all' | 'inc';
+	disks: PlanDisk[];
+	issues: { level: 'error' | 'warn'; msg: string }[];
+}
+
+export interface PlanDisk {
+	target: string;
+	device: string;
+	path: string;
+	readOnly: boolean;
+	pool?: string;
+	poolType?: string;
+	shared: boolean;
+	onTarget: boolean;
+	targetPool?: string;
+	backing?: string;
+	backingOnTarget: boolean;
+	capacity: number;
+	allocation: number;
 }
 
 export interface Job {
@@ -246,6 +291,9 @@ export const api = {
 	) =>
 		request<Job>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate`, body),
 	migrationTargets: (id: string) => request<NodeSummary[]>('GET', `/api/nodes/${enc(id)}/migration-targets`),
+	hardware: (id: string) => request<Hardware>('GET', `/api/nodes/${enc(id)}/hardware`),
+	migratePlan: (id: string, dom: string, target: string) =>
+		request<MigratePlan>('GET', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate-plan?target=${enc(target)}`),
 	nodeLogs: (id: string, q: { lines?: number; priority?: number; unit?: string }) =>
 		request<LogEntry[]>('GET', `/api/nodes/${enc(id)}/logs?${qs(q)}`),
 	power: (id: string, action: 'reboot' | 'poweroff') => request<void>('POST', `/api/nodes/${enc(id)}/power`, { action }),

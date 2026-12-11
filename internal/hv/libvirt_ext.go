@@ -33,6 +33,11 @@ func (d *libvirtDriver) DomainCapabilities(_ context.Context, arch, machine, vir
 	return d.l.ConnectGetDomainCapabilities(nil, opt(arch), opt(machine), opt(virtType), 0)
 }
 
+func (d *libvirtDriver) Sysinfo(context.Context) (string, error) {
+	defer d.lock()()
+	return d.l.ConnectGetSysinfo(0)
+}
+
 func (d *libvirtDriver) NodeDevices(context.Context) ([]string, error) {
 	defer d.lock()()
 	devs, _, err := d.l.ConnectListAllNodeDevices(1, 0)

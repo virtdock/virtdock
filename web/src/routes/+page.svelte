@@ -2,6 +2,7 @@
 	import { registry } from '#lib/plugins/registry.svelte.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
+	import RangePicker from '#lib/components/RangePicker.svelte';
 </script>
 
 <svelte:head><title>Dashboard · virtdock</title></svelte:head>
@@ -11,7 +12,10 @@
 		<div class="pretitle">Overview</div>
 		<h1>Dashboard</h1>
 	</div>
-	{#if session.can('admin')}<a class="btn primary" href="/nodes?add=1">+ Add node</a>{/if}
+	<div class="actions">
+		{#if live.nodes.length > 0}<RangePicker />{/if}
+		{#if session.can('admin')}<a class="btn primary" href="/nodes?add=1">+ Add node</a>{/if}
+	</div>
 </div>
 
 {#if live.connected && live.nodes.length === 0}
@@ -31,6 +35,12 @@
 {/if}
 
 <style>
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.75rem;
+	}
 	.empty-state {
 		padding: 3rem 1.5rem;
 		text-align: center;

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { api, type NodeSummary } from '../api';
-	import { pct } from '../format';
+	import { api, type MigratePlan, type NodeSummary } from '../api';
+	import { bytes, pct } from '../format';
 	import { session } from '../stores/session.svelte';
 	import { attempt, toasts } from '../stores/toast.svelte';
 	import Dialog from './Dialog.svelte';
@@ -25,8 +25,18 @@
 	let undefineSource = $state(true);
 	let copyStorage = $state<'' | 'all' | 'inc'>('');
 	let busy = $state(false);
+	// What virtdock found about the disks on both hosts, for the chosen target.
+	let plan = $state<MigratePlan | null>(null);
+	let planBusy = $state(false);
+	let planErr = $state('');
+	let planSeq = 0;
 
 	const active = $derived(domState === 'running' || domState === 'paused');
+	// Disks of a shut-off VM can be copied too (virtdock starts it paused for
+	// the copy), but only to a virtdock node: it turns the VM off there after.
+	const canCopy = $derived(active || mode === 'node');
+	const targetName = $derived(targets.find((t) => t.id === target)?.name ?? 'the target');
+	const label = { '': 'shared storage', all: 'Copy storage', inc: 'Copy changes only' } as const;
 	// libvirt's own scheme list; the backend validates the URI fully.
 	const uriOk = $derived(/^(qemu(\+(ssh|libssh2?|tcp|tls))?|mock):\/\/[^/\s]+(\/(system|session))?(\?\S*)?$/.test(destURI.trim()));
 	const uriErr = $derived(
@@ -42,6 +52,7 @@
 			mode = 'node';
 			live = active;
 			copyStorage = '';
+			plan = null;
 			loaded = false;
 			attempt(() => api.migrationTargets(node.id)).then((t) => {
 				targets = t ?? [];
@@ -57,12 +68,50 @@
 		if (!active) persistent = true;
 	});
 
+	// Look at the disks on both hosts whenever the target changes, and
+	// preselect the storage mode that fits them.
+	$effect(() => {
+		if (!open || mode !== 'node' || !target) return;
+		const seq = ++planSeq;
+		const tgt = target;
+		untrack(() => {
+			planBusy = true;
+			planErr = '';
+			api.migratePlan(node.id, name, tgt).then(
+				(p) => {
+					if (seq !== planSeq) return;
+					plan = p;
+					copyStorage = p.suggested;
+					planBusy = false;
+				},
+				(e: Error) => {
+					if (seq !== planSeq) return;
+					plan = null;
+					planErr = e.message;
+					planBusy = false;
+				}
+			);
+		});
+	});
+
+	// Leaving the node view: a shut-off VM's disks can't be copied to a URI.
+	$effect(() => {
+		if (!canCopy) untrack(() => (copyStorage = ''));
+	});
+
+	function diskWhere(d: MigratePlan['disks'][number]): string {
+		if (d.shared) return `shared (${d.poolType === 'network' ? 'network disk' : `${d.poolType} pool ${d.pool}`})`;
+		const here = d.pool ? `${d.poolType} pool ${d.pool}` : 'not in a pool';
+		if (d.onTarget) return `${here} · already on ${targetName}`;
+		return `${here} · ${d.targetPool ? `→ pool ${d.targetPool} on ${targetName}` : `no pool for it on ${targetName}`}`;
+	}
+
 	async function migrate() {
 		if (!ready) return;
 		busy = true;
 		const dest = mode === 'node' ? { target } : { destURI: destURI.trim() };
 		const job = await attempt(() =>
-			api.migrate(node.id, name, { ...dest, live: active && live, persistent, undefineSource, copyStorage: active ? copyStorage : '' })
+			api.migrate(node.id, name, { ...dest, live: active && live, persistent, undefineSource, copyStorage: canCopy ? copyStorage : '' })
 		);
 		busy = false;
 		if (job) {
@@ -114,29 +163,62 @@
 			<legend>Mode</legend>
 			{#if active}
 				<label class="check"><input type="checkbox" bind:checked={live} /> <span>Live migration <small class="muted">— keep the VM running while memory is copied</small></span></label>
+			{:else if copyStorage}
+				<p class="muted small">
+					The VM is {domState}. virtdock starts it paused (the guest OS doesn't run, so the disks don't change), copies the disks,
+					and leaves it shut off on {targetName}.
+				</p>
 			{:else}
-				<p class="muted small">The VM is {domState}: only its definition is moved (offline migration).</p>
+				<p class="muted small">The VM is {domState}: only its definition is moved (offline migration). Its disks must already be reachable from {mode === 'node' ? targetName : 'the destination'}.</p>
 			{/if}
 		</fieldset>
 
 		<fieldset>
 			<legend>Storage</legend>
-			<label class="check"><input type="radio" bind:group={copyStorage} value="" /> <span>Storage is on a shared location <small class="muted">— NFS, Ceph, iSCSI…</small></span></label>
-			<label class="check" class:dim={!active}>
-				<input type="radio" bind:group={copyStorage} value="all" disabled={!active} />
-				<span>Copy storage <small class="muted">— mirror the disks over the network</small></span>
+			{#if mode === 'node'}
+				{#if planBusy && !plan}
+					<p class="muted small">Checking the disks on both hosts…</p>
+				{:else if planErr}
+					<p class="muted small">Couldn't check the disks ({planErr}); choose yourself.</p>
+				{:else if plan && plan.disks.length > 0}
+					<ul class="disks">
+						{#each plan.disks as d (d.target + d.path)}
+							<li>
+								<span class="mono">{d.target}</span>
+								<span class="mono path" title={d.path}>{d.path}</span>
+								<small class="muted">{diskWhere(d)}{d.allocation ? ` · ${bytes(d.allocation)}` : ''}{d.backing ? ` · base image ${d.backingOnTarget ? 'on both' : 'only here'}` : ''}</small>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			{/if}
+			<label class="check">
+				<input type="radio" bind:group={copyStorage} value="" />
+				<span>Storage is on a shared location <small class="muted">— NFS, Ceph, iSCSI…</small>{#if plan?.suggested === ''}<span class="rec">fits</span>{/if}</span>
 			</label>
-			<label class="check" class:dim={!active}>
-				<input type="radio" bind:group={copyStorage} value="inc" disabled={!active} />
-				<span>Copy changes only <small class="muted">— the base image already exists on the destination</small></span>
+			<label class="check" class:dim={!canCopy}>
+				<input type="radio" bind:group={copyStorage} value="all" disabled={!canCopy} />
+				<span>Copy storage <small class="muted">— mirror the disks over the network</small>{#if plan?.suggested === 'all'}<span class="rec">fits</span>{/if}</span>
 			</label>
-			{#if copyStorage}
+			<label class="check" class:dim={!canCopy}>
+				<input type="radio" bind:group={copyStorage} value="inc" disabled={!canCopy} />
+				<span>Copy changes only <small class="muted">— the base image already exists on the destination</small>{#if plan?.suggested === 'inc'}<span class="rec">fits</span>{/if}</span>
+			</label>
+			{#if plan && mode === 'node' && copyStorage !== plan.suggested}
+				<p class="hint">For these disks, <strong>{label[plan.suggested]}</strong> fits better.</p>
+			{/if}
+			{#if mode === 'node' && plan}
+				{#each plan.issues as i, n (n)}
+					<div class="alert" class:warn={i.level === 'warn'} role={i.level === 'error' ? 'alert' : undefined}>{i.msg}</div>
+				{/each}
+			{/if}
+			{#if copyStorage && !plan}
 				<p class="hint">
 					The destination needs a storage pool at the same path (e.g. <code>/var/lib/libvirt/images</code>) with enough free space;
 					libvirt creates the disk files there. This can take a long time for large disks.
 				</p>
-			{:else if !active}
-				<p class="hint">Disks of a shut-off VM are not copied. Move them yourself, or start the VM to copy storage.</p>
+			{:else if !canCopy && !active}
+				<p class="hint">A shut-off VM's disks can only be copied to a virtdock node. Move them yourself, or pick a node.</p>
 			{/if}
 		</fieldset>
 
@@ -209,5 +291,38 @@
 	}
 	.hint {
 		margin: 0.35rem 0 0;
+	}
+	.disks {
+		list-style: none;
+		padding: 0;
+		margin: 0 0 0.5rem;
+		display: grid;
+		gap: 0.35rem;
+	}
+	.disks li {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		column-gap: 0.5rem;
+		font-size: 0.8rem;
+	}
+	.disks small {
+		grid-column: 2;
+	}
+	.path {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.rec {
+		margin-left: 0.4rem;
+		font-size: 0.7rem;
+		padding: 0 0.35rem;
+		border-radius: 999px;
+		border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--border));
+		color: var(--accent);
+	}
+	.alert {
+		margin-top: 0.5rem;
+		font-size: 0.8rem;
 	}
 </style>

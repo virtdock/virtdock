@@ -213,6 +213,21 @@ func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOpti
 	active := libvirt.DomainState(state) != libvirt.DomainShutoff && libvirt.DomainState(state) != libvirt.DomainCrashed
 	flags := libvirt.MigratePeer2peer
 	switch {
+	case opts.ColdCopy:
+		if active {
+			return errors.New("the VM is running; migrate it live instead")
+		}
+		if opts.CopyStorage == "" {
+			return errors.New("moving a shut-off VM with its disks needs copy storage")
+		}
+		// Start it paused so libvirt can mirror the disks; the guest doesn't run.
+		d.mu.Lock()
+		_, err = d.l.DomainCreateWithFlags(dom, uint32(libvirt.DomainStartPaused))
+		d.mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("start paused for the copy: %w", err)
+		}
+		flags |= libvirt.MigratePersistDest
 	case !active:
 		// An inactive domain is moved by copying its definition only, which
 		// libvirt calls offline migration; it must be persistent on the target.
@@ -237,6 +252,14 @@ func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOpti
 	}
 	// Not holding d.mu: migrations can take minutes.
 	_, err = d.l.DomainMigratePerform3Params(dom, libvirt.OptString{opts.DestURI}, nil, nil, flags)
+	if err != nil && opts.ColdCopy {
+		// Back to how it was: shut off on the source, disks untouched.
+		d.mu.Lock()
+		if derr := d.l.DomainDestroy(dom); derr != nil {
+			err = fmt.Errorf("%w (and turning it off again on the source failed: %w; it's paused there)", err, derr)
+		}
+		d.mu.Unlock()
+	}
 	return err
 }
 
