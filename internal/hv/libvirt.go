@@ -250,8 +250,17 @@ func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOpti
 	if opts.UndefineSource {
 		flags |= libvirt.MigrateUndefineSource
 	}
+	params, err := d.migrateXML(dom, active || opts.ColdCopy, flags&libvirt.MigratePersistDest != 0, opts.DestSecModels)
+	if err != nil {
+		if opts.ColdCopy {
+			d.mu.Lock()
+			_ = d.l.DomainDestroy(dom)
+			d.mu.Unlock()
+		}
+		return err
+	}
 	// Not holding d.mu: migrations can take minutes.
-	_, err = d.l.DomainMigratePerform3Params(dom, libvirt.OptString{opts.DestURI}, nil, nil, flags)
+	_, err = d.l.DomainMigratePerform3Params(dom, libvirt.OptString{opts.DestURI}, params, nil, flags)
 	if err != nil && opts.ColdCopy {
 		// Back to how it was: shut off on the source, disks untouched.
 		d.mu.Lock()
@@ -261,6 +270,47 @@ func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOpti
 		d.mu.Unlock()
 	}
 	return err
+}
+
+// migrateXML returns migration parameters with the domain's XML minus
+// security labels the target can't use (see StripSecLabels), or none when
+// nothing needs changing.
+func (d *libvirtDriver) migrateXML(dom libvirt.Domain, running, persist bool, models []string) ([]libvirt.TypedParam, error) {
+	if models == nil {
+		return nil, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var params []libvirt.TypedParam
+	add := func(field string, flags libvirt.DomainXMLFlags) error {
+		x, err := d.l.DomainGetXMLDesc(dom, flags|libvirt.DomainXMLSecure|libvirt.DomainXMLMigratable)
+		if err != nil {
+			return err
+		}
+		x, changed, err := StripSecLabels(x, models)
+		if err != nil {
+			return fmt.Errorf("adapting the XML to the target's security driver: %w", err)
+		}
+		if changed {
+			params = append(params, libvirt.TypedParam{Field: field, Value: *libvirt.NewTypedParamValueString(x)})
+		}
+		return nil
+	}
+	if running {
+		if err := add(libvirt.MigrateParamDestXML, 0); err != nil {
+			return nil, err
+		}
+	} else if err := add(libvirt.MigrateParamDestXML, libvirt.DomainXMLInactive); err != nil {
+		return nil, err
+	}
+	if persist && running {
+		if p, err := d.l.DomainIsPersistent(dom); err == nil && p == 1 {
+			if err := add(libvirt.MigrateParamPersistXML, libvirt.DomainXMLInactive); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return params, nil
 }
 
 func (d *libvirtDriver) Events(ctx context.Context) (<-chan Event, error) {

@@ -405,6 +405,9 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		if cold {
 			opts.ColdCopy, opts.Live, opts.Persistent = true, false, true
 		}
+		if dst != nil {
+			opts.DestSecModels = dst.secModels(ctx)
+		}
 		err := drv.Migrate(ctx, domain, opts)
 		if err == nil && dst != nil {
 			m.afterMigrate(ctx, dst, domain, cur, cold, opts.Persistent)
@@ -420,6 +423,27 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		}
 		return err
 	}), nil
+}
+
+// secModels returns the node's security drivers, or nil if unknown.
+func (n *Node) secModels(ctx context.Context) []string {
+	drv, err := n.driver()
+	if err != nil {
+		return nil
+	}
+	ext, err := hv.Ext(drv)
+	if err != nil {
+		return nil
+	}
+	caps, err := ext.Capabilities(ctx)
+	if err != nil {
+		return nil
+	}
+	models, err := hv.SecModels(caps)
+	if err != nil {
+		return nil
+	}
+	return models
 }
 
 // afterMigrate finishes a migration on the target node: a VM moved cold

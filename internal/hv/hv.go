@@ -50,7 +50,12 @@ type Event struct {
 }
 
 type MigrateOptions struct {
-	DestURI        string
+	DestURI string
+	// DestSecModels are the target's security drivers (SecModels). When
+	// set, security labels of other drivers are left out of the XML sent
+	// along, so e.g. an AppArmor host can migrate to an SELinux host. Nil
+	// means unknown: the XML goes as it is.
+	DestSecModels  []string
 	Live           bool
 	Persistent     bool
 	UndefineSource bool
