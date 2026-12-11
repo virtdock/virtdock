@@ -133,8 +133,8 @@
 
 			<div class="section-title">Memory</div>
 			<div class="form-grid">
-				<label class="field"><span>Memory (MiB)</span><input class="input" type="number" min="64" step="256" max={maxMemMiB} bind:value={memMiB} /><small>{(memMiB / 1024).toFixed(1)} GiB</small></label>
-				<label class="field"><span>Maximum memory (MiB)</span><input class="input" type="number" min="64" step="256" bind:value={maxMemMiB} /><small>balloon limit</small></label>
+				<label class="field"><span>Memory (MiB)</span><input class="input" type="number" min="64" step="1" max={maxMemMiB} bind:value={memMiB} /><small>{(memMiB / 1024).toFixed(1)} GiB</small></label>
+				<label class="field"><span>Maximum memory (MiB)</span><input class="input" type="number" min="64" step="1" bind:value={maxMemMiB} /><small>balloon limit</small></label>
 			</div>
 
 			<div class="section-title">Boot order</div>

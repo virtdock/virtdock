@@ -551,6 +551,7 @@ export interface PoolSpec {
 	host?: string;
 	sourcePath?: string;
 	format?: string;
+	nfsVersion?: string;
 	devices?: string[];
 	vgName?: string;
 	build: boolean;

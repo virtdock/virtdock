@@ -856,10 +856,107 @@ Also:
 - **CPUs:** live migration between different CPU generations needs a CPU model both support. The
   default `host-model` usually works between similar machines; use a named model (e.g.
   `x86-64-v3`) for mixed hardware.
-- **Storage:** with shared storage (NFS, Ceph…), mount it at the same path on every node. Without
-  it, use *Copy storage*; the target needs a pool at the same path (step 4 does that for
-  `/var/lib/libvirt/images`).
+- **Storage:** with shared storage (NFS, Ceph…), mount it at the same path on every node (see
+  [Shared storage over NFS](#shared-storage-over-nfs)). Without it, use *Copy storage*; the
+  target needs a pool at the same path (step 4 does that for `/var/lib/libvirt/images`).
 - **Time:** keep the clocks in sync (`chrony` or `systemd-timesyncd`, on by default on all three).
+
+### Shared storage over NFS
+
+With the VM disks on an NFS share that every node mounts, a live migration only copies memory,
+and a VM can be started on another node if its own node is down. The NAS then holds every disk
+on it, so it becomes the one machine they all depend on.
+
+The part that usually goes wrong is permissions. When a VM starts, libvirt checks the disk and
+hands it to the QEMU user, and that user differs per distribution: `libvirt-qemu` (uid 64055) on
+Debian and Ubuntu, `qemu` (uid 107) on Fedora. The NAS has never heard of either. So the share
+must:
+
+- let **root** on the nodes act as root (no root squash), so libvirt can change a disk's owner;
+- use **NFSv3**, which sends plain user ids. With NFSv4 the NAS may refuse an owner it doesn't
+  know, and the VM fails with `Cannot access storage file ... (as uid:64055, gid:64055):
+  Permission denied`;
+- let **any user** read and write, because the NAS's own permission rules can block the QEMU
+  user even when the files look like `rwxrwxrwx`.
+
+Restrict the export to the nodes' addresses: anyone root on a node is root on this share.
+
+**1. Export the share from the NAS.**
+
+<details>
+<summary>Synology DSM</summary>
+
+1. **Control Panel → Shared Folder → Create**. Untick **Enable Recycle Bin** (it would show up as
+   a `#recycle` volume in the pool).
+2. **Edit → NFS Permissions → Create**, once per node address: Privilege **Read/Write**, Squash
+   **No mapping**, Security **sys**; tick *asynchronous*, *non-privileged ports* and *access
+   mounted subfolders*. "Map root to admin" or "Map all users to admin" don't work: libvirt can
+   then create a file but not set its owner (`Operation not permitted`).
+3. Give **Everyone** read and write. In **File Station**: right-click the folder → **Properties
+   → Permission → Create** → Everyone, Allow, Read & Write, for this folder, child folders and
+   files; then tick *Apply to this folder, sub-folders and files*. Or over SSH on the NAS
+   (Control Panel → Terminal & SNMP → Enable SSH service):
+
+   ```sh
+   sudo synoacltool -add /volume1/virtdock 'everyone:*:allow:rwxpdDaARWcCo:fd--'
+   sudo synoacltool -get /volume1/virtdock     # should list an "everyone" line
+   ```
+
+</details>
+
+<details>
+<summary>A Linux NFS server</summary>
+
+```sh
+# /etc/exports, one line; then: sudo exportfs -ra
+/srv/virtdock  192.168.1.11(rw,sync,no_root_squash,no_subtree_check) 192.168.1.12(rw,sync,no_root_squash,no_subtree_check)
+```
+
+```sh
+sudo chmod 1777 /srv/virtdock
+```
+
+</details>
+
+**2. Install the NFS client on every node.**
+
+<details>
+<summary>Debian / Ubuntu</summary>
+
+```sh
+sudo apt install nfs-common
+```
+
+</details>
+
+<details>
+<summary>Fedora</summary>
+
+```sh
+sudo dnf install nfs-utils
+sudo setsebool -P virt_use_nfs 1     # lets SELinux allow QEMU to use disks on NFS
+```
+
+</details>
+
+**3. Create the pool in virtdock**, on each node: **Storage → Create pool → Network file system
+(NFS)**. Use the **same name and mount point** on every node (for example `nas` and `/mnt/nas`):
+a VM's disk path, like `/mnt/nas/vm1.qcow2`, must exist on the node it moves to. Keep **NFS
+version** at **NFSv3**.
+
+**4. Check it on each node**, as the QEMU user (`libvirt-qemu` on Debian/Ubuntu, `qemu` on
+Fedora):
+
+```sh
+QEMU_USER=libvirt-qemu     # qemu on Fedora
+mount | grep /mnt/nas      # should say vers=3
+sudo -u "$QEMU_USER" ls -ln /mnt/nas/ && echo LIST-OK
+sudo -u "$QEMU_USER" touch /mnt/nas/qemu-test && echo WRITE-OK; sudo rm -f /mnt/nas/qemu-test
+sudo touch /mnt/nas/x && sudo chown "$QEMU_USER" /mnt/nas/x && echo CHOWN-OK; sudo rm -f /mnt/nas/x
+```
+
+All three must print OK. In the migrate dialog virtdock then sees that the disks are on shared
+storage and suggests *storage is on a shared location*.
 
 ## 10. Add the node in virtdock
 
@@ -903,4 +1000,6 @@ virtdock's log: `journalctl -u virtdock` on the virtdock machine for the package
 | Node unreachable after step 8 | Wait for the rollback (`at` queue `b`, 15 minutes), which puts the old config back. At the console, `ip -br addr` shows what happened. NetworkManager: often `nmcli con down` cut the SSH session before `nmcli con up br0` ran; run `sudo nmcli con up br0-$NIC; sudo nmcli con up br0`, or bring the old profile back with `sudo nmcli con up <old>`. |
 | Node back after step 8, but on a different address | The bridge got its own MAC address, so DHCP gave it a new lease. Set the card's MAC on the bridge (`hwaddress ether`, `macaddress:`, `MACAddress=` or `bridge.mac-address`, depending on the variant) and reboot, or add a DHCP reservation. |
 | `mkdir: cannot create directory '/var/lib/virtdock'` | You ran the package-install key commands (step 6) on a machine without the virtdock package, often the node. Use the block for how you run virtdock. |
+| VM won't start: `Cannot access storage file '/mnt/...' (as uid:64055, ...): Permission denied` | The disk is on NFS and the QEMU user can't read it. Check the share as in [Shared storage over NFS](#shared-storage-over-nfs) step 4: `ls` denied means the NAS's permissions block unknown users (give Everyone read/write); a failed `chown` means root squash or NFSv4 (use No mapping and NFSv3). |
+| Upload or new disk on NFS: `Failed to create file ...: Operation not permitted` | The NAS maps root to another user ("Map root to admin"), so libvirt can't set the file's owner. Use **No mapping**. |
 | `nmcli: command not found` | The node doesn't use NetworkManager (normal on Debian servers). Use the ifupdown variant in step 8. |

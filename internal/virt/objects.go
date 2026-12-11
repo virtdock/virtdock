@@ -210,6 +210,7 @@ type PoolSpec struct {
 	Host       string   `json:"host"`       // netfs server
 	SourcePath string   `json:"sourcePath"` // netfs export, fs device
 	Format     string   `json:"format"`     // netfs: nfs, cifs; fs: auto, ext4...
+	NFSVersion string   `json:"nfsVersion"` // netfs nfs: "", "3", "4", "4.1", "4.2" ("" = negotiate)
 	Devices    []string `json:"devices"`    // logical: PVs
 	VGName     string   `json:"vgName"`     // logical
 	Build      bool     `json:"build"`
@@ -248,6 +249,16 @@ func PoolXML(s PoolSpec) (string, error) {
 			Host:   []libvirtxml.StoragePoolSourceHost{{Name: s.Host}},
 			Dir:    &libvirtxml.StoragePoolSourceDir{Path: s.SourcePath},
 			Format: &libvirtxml.StoragePoolSourceFormat{Type: f},
+		}
+		switch s.NFSVersion {
+		case "":
+		case "3", "4", "4.0", "4.1", "4.2":
+			if f != "nfs" {
+				return "", fmt.Errorf("an NFS version only applies to NFS shares")
+			}
+			p.Source.Protocol = &libvirtxml.StoragePoolSourceProtocol{Version: s.NFSVersion}
+		default:
+			return "", fmt.Errorf("unsupported NFS version %q", s.NFSVersion)
 		}
 		p.Target = &libvirtxml.StoragePoolTarget{Path: s.Path}
 	case "fs":

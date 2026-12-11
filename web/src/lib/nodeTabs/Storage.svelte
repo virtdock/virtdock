@@ -80,14 +80,14 @@
 
 	// ---- create pool ----
 	let poolOpen = $state(false);
-	let spec = $state<PoolSpec>({ name: '', type: 'dir', path: '', build: true, autostart: true });
+	let spec = $state<PoolSpec>({ name: '', type: 'dir', path: '', nfsVersion: '3', build: true, autostart: true });
 	let devices = $state('');
 	$effect(() => {
 		if (spec.type === 'dir' && spec.name && (!spec.path || spec.path.startsWith('/var/lib/libvirt/images/'))) spec.path = `/var/lib/libvirt/images/${spec.name}`;
 		if (spec.type === 'netfs' && spec.name && (!spec.path || spec.path.startsWith('/mnt/'))) spec.path = `/mnt/${spec.name}`;
 	});
 	async function createPool() {
-		const s = { ...spec, devices: devices.split(/[\s,]+/).filter(Boolean) };
+		const s = { ...spec, nfsVersion: spec.type === 'netfs' ? spec.nfsVersion : '', devices: devices.split(/[\s,]+/).filter(Boolean) };
 		const ok = await succeeded(() => hostApi.createPool(node.id, s), `Pool ${spec.name} created`);
 		if (ok) {
 			poolOpen = false;
@@ -202,7 +202,16 @@
 			<div class="form-grid">
 				<label class="field"><span>Server</span><input class="input" bind:value={spec.host} placeholder="nas.local" /></label>
 				<label class="field"><span>Export</span><input class="input mono" bind:value={spec.sourcePath} placeholder="/export/vms" /></label>
+				<label class="field">
+					<span>NFS version</span>
+					<select class="input" bind:value={spec.nfsVersion}>
+						<option value="3">NFSv3 (recommended for VM disks)</option>
+						<option value="4.1">NFSv4.1</option>
+						<option value="">Negotiate (usually v4)</option>
+					</select>
+				</label>
 			</div>
+			<p class="hint">NFSv3 sends plain user ids, so libvirt can hand disks to the QEMU user on every node. Use the same mount point on all nodes so VMs can migrate.</p>
 		{:else if spec.type === 'fs'}
 			<label class="field"><span>Device</span><input class="input mono" bind:value={spec.sourcePath} placeholder="/dev/sdb1" /></label>
 		{:else if spec.type === 'logical'}
