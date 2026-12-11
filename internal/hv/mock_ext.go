@@ -154,10 +154,20 @@ func (m *mockDriver) dom(name string) (*mockDomain, *mockDomExt, error) {
 }
 
 func (m *mockDriver) Capabilities(context.Context) (string, error) {
+	// alpha runs a newer QEMU than the other mock nodes, like a cluster in
+	// the middle of an upgrade: its newest machine type exists only there.
+	versions := []string{"8.2", "9.0", "9.1", "9.2"}
+	if m.h.name == "alpha" {
+		versions = append(versions, "10.0")
+	}
+	newest := versions[len(versions)-1]
+	var b strings.Builder
+	for _, v := range versions {
+		fmt.Fprintf(&b, `<machine maxCpus="288">pc-q35-%s</machine><machine maxCpus="255">pc-i440fx-%s</machine>`, v, v)
+	}
 	return `<capabilities><host><cpu><arch>x86_64</arch><model>EPYC-Rome</model><vendor>AMD</vendor></cpu></host>
 <guest><os_type>hvm</os_type><arch name="x86_64"><wordsize>64</wordsize><emulator>/usr/bin/qemu-system-x86_64</emulator>
-<machine maxCpus="288">pc-q35-9.2</machine><machine canonical="pc-q35-9.2" maxCpus="288">q35</machine>
-<machine maxCpus="255">pc-i440fx-9.2</machine><machine canonical="pc-i440fx-9.2" maxCpus="255">pc</machine>
+` + b.String() + `<machine canonical="pc-q35-` + newest + `" maxCpus="288">q35</machine><machine canonical="pc-i440fx-` + newest + `" maxCpus="255">pc</machine>
 <domain type="qemu"/><domain type="kvm"/></arch></guest></capabilities>`, nil
 }
 

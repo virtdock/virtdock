@@ -138,11 +138,11 @@ on migration between nodes from different years or distributions.
 - **QEMU versions and machine types:** each VM is pinned to a machine type, such as
   `pc-q35-10.0`, which is the newest one of the QEMU on the node that created it. A newer QEMU
   runs older machine types, but not the other way round. So a VM created on a node with newer
-  QEMU can't run on a node with older QEMU, **even when shut off**. Compare with `virsh -c
-  qemu:///system capabilities | grep -o 'pc-q35-[0-9.]*' | sort -uV | tail -1` on each node.
-  Either create VMs that should move on the node with the oldest QEMU, or lower the VM's
-  `machine='pc-q35-…'` attribute in its XML to a version every node has, while it's shut off
-  (fine for Linux guests; Windows may ask to re-activate).
+  QEMU can't run on a node with older QEMU, **even when shut off**. Either create VMs that
+  should move on the node with the oldest QEMU, or lower the VM's machine type under
+  **Settings → Hardware → Machine → Change**. That list shows which nodes offer each machine
+  type and recommends the newest one all of them have. On a running VM, the change applies after
+  the next shutdown and start (fine for Linux guests; Windows may ask to re-activate).
 - **Networks:** the VM's network must exist on the target under the **same name** (a libvirt
   network such as `lan`), or the same bridge must exist there (a VM attached directly to
   `br0`). Define the same libvirt networks on every node; see
@@ -262,5 +262,5 @@ storage and suggests *storage is on a shared location*.
 | VM won't start: `Cannot access storage file '/mnt/...' (as uid:64055, ...): Permission denied` | The disk is on NFS and the QEMU user can't read it. Check the share as in [Shared storage over NFS](#shared-storage-over-nfs) step 4: `ls` denied means the NAS's permissions block unknown users (give Everyone read/write); a failed `chown` means root squash or NFSv4 (use No mapping and NFSv3). |
 | Migration from Debian/Ubuntu to Fedora/RHEL (or back), virtdock 0.0.11: `unsupported configuration: Security driver model 'apparmor' is not available` | The hosts confine VMs differently (AppArmor vs SELinux). From virtdock 0.0.12, migration leaves out the security labels the target doesn't support, and the target applies its own. Update virtdock. |
 | UEFI VM between distributions, virtdock 0.0.11: `Failed to open file '/usr/share/OVMF/OVMF_VARS_4M.fd'` (or `/usr/share/edk2/ovmf/…`) | Debian and Fedora install the same UEFI firmware under different paths. From virtdock 0.0.12, a VM with automatic firmware (`<os firmware='efi'>`, what virtdock's create wizard makes) gets the target's own build. A VM with hand-picked firmware needs the same file at the same path on the target. |
-| `unsupported configuration: Emulator '…' does not support machine type 'pc-q35-11.1'` | The VM was created on a host with a newer QEMU. The migrate dialog says so before you start. Shut the VM down, set its machine type to the newest one the older host has (e.g. `pc-q35-10.0`), and start it again, or update QEMU on the older host. |
+| `unsupported configuration: Emulator '…' does not support machine type 'pc-q35-11.1'` | The VM was created on a host with a newer QEMU. The migrate dialog says so before you start. Set its machine type to the newest one the older host has (e.g. `pc-q35-10.0`) under Settings → Hardware → Machine → Change, then shut the VM down and start it again; or update QEMU on the older host. |
 | Upload or new disk on NFS: `Failed to create file ...: Operation not permitted` | The NAS maps root to another user ("Map root to admin"), so libvirt can't set the file's owner. Use **No mapping**. |

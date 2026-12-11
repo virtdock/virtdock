@@ -392,10 +392,22 @@ type Settings struct {
 	MaxMemBytes *uint64   `json:"maxMemoryBytes,omitempty"`
 	BootOrder   *[]string `json:"bootOrder,omitempty"`
 	Autostart   *bool     `json:"autostart,omitempty"`
+	// Machine is the machine type (e.g. pc-q35-10.0); the caller checks that
+	// the host offers it.
+	Machine *string `json:"machine,omitempty"`
 }
 
 // ApplySettings changes the persistent definition.
 func ApplySettings(d *libvirtxml.Domain, s Settings) error {
+	if s.Machine != nil {
+		if *s.Machine == "" {
+			return fmt.Errorf("machine type must not be empty")
+		}
+		if d.OS == nil || d.OS.Type == nil {
+			return fmt.Errorf("the VM has no <os><type> to set a machine type on")
+		}
+		d.OS.Type.Machine = *s.Machine
+	}
 	if s.Title != nil {
 		d.Title = *s.Title
 	}

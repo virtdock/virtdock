@@ -548,6 +548,16 @@ export interface Settings {
 	maxMemoryBytes?: number;
 	bootOrder?: string[];
 	autostart?: boolean;
+	machine?: string;
+}
+export interface MachineChoices {
+	current: string;
+	/** Newest first; only the VM's own family (pc-q35-*, pc-i440fx-* ...). */
+	choices: { name: string; nodes: string[]; all: boolean }[];
+	/** The newest machine type every online node offers. */
+	recommended?: string;
+	/** Online nodes whose machine types could not be read. */
+	unknown?: string[];
 }
 export interface HostDevice {
 	id: string;
@@ -729,7 +739,8 @@ export const vmApi = {
 		return res.text();
 	},
 	defineXML: (id: string, vm: string, xml: string) => request<Pending>('PUT', `${vmPath(id, vm)}/xml`, { xml }),
-	settings: (id: string, vm: string, s: Settings) => request<void>('PATCH', vmPath(id, vm), s),
+	settings: (id: string, vm: string, s: Settings) => request<Pending>('PATCH', vmPath(id, vm), s),
+	machines: (id: string, vm: string) => request<MachineChoices>('GET', `${vmPath(id, vm)}/machines`),
 	remove: (id: string, vm: string, storage: boolean) =>
 		request<{ warnings?: string[] } | undefined>('DELETE', `${vmPath(id, vm)}?storage=${storage}`),
 	metrics: (id: string, vm: string, since = 0) => request<VMPoint[]>('GET', `${vmPath(id, vm)}/metrics?since=${since}`),

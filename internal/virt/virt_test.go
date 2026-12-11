@@ -236,3 +236,22 @@ func TestPendingChanges(t *testing.T) {
 		t.Error("NeedsRestart = false")
 	}
 }
+
+func TestApplyMachine(t *testing.T) {
+	plan, err := BuildDomain(CreateRequest{Name: "vm", VCPUs: 1, MemoryBytes: 1 << 30, Graphics: "vnc", OSFamily: "linux"}, x86)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := ParseDomain(plan.XML)
+	m := "pc-q35-10.0"
+	if err := ApplySettings(d, Settings{Machine: &m}); err != nil {
+		t.Fatal(err)
+	}
+	if Detail(d).Machine != m {
+		t.Errorf("machine %q", Detail(d).Machine)
+	}
+	empty := ""
+	if ApplySettings(d, Settings{Machine: &empty}) == nil {
+		t.Error("empty machine type accepted")
+	}
+}

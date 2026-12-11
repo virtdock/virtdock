@@ -69,6 +69,16 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, plan)
 	}))
+	mux.HandleFunc("GET "+p+"/machines", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
+		ctx, cancel := context.WithTimeout(r.Context(), short)
+		defer cancel()
+		mc, err := s.nodes.MachineChoices(ctx, n.ID(), r.PathValue("name"))
+		if err != nil {
+			writeError(w, notFound(err))
+			return
+		}
+		writeJSON(w, http.StatusOK, mc)
+	}))
 	mux.HandleFunc("PATCH "+p, s.withExt(short, s.handleDomainSettings))
 	mux.HandleFunc("DELETE "+p, s.withExt(long, s.handleDomainDelete))
 	mux.HandleFunc("GET "+p+"/xml", s.withExt(short, s.handleDomainXML))
@@ -216,12 +226,7 @@ func (s *Server) handleDomainDefineXML(w http.ResponseWriter, r *http.Request, c
 		s.failed(w, n, "define "+name, err)
 		return
 	}
-	pending := false
-	if dom, ok := n.Domain(name); ok && running(dom.State) {
-		live, err1 := s.loadDomain(ctx, x, name, false)
-		inact, err2 := s.loadDomain(ctx, x, name, true)
-		pending = err1 == nil && err2 == nil && virt.NeedsRestart(live, inact)
-	}
+	pending := s.pendingRestart(ctx, n, x, name)
 	msg := "edited the XML of " + name
 	if pending {
 		msg += " (takes effect after restart)"
@@ -243,6 +248,12 @@ func (s *Server) handleDomainSettings(w http.ResponseWriter, r *http.Request, ct
 		}
 		set.Autostart = nil
 	}
+	if set.Machine != nil {
+		if err := s.nodes.CheckMachine(ctx, n.ID(), name, *set.Machine); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
 	if set != (virt.Settings{}) {
 		d, err := s.loadDomain(ctx, x, name, true)
 		if err != nil {
@@ -262,8 +273,25 @@ func (s *Server) handleDomainSettings(w http.ResponseWriter, r *http.Request, ct
 			return
 		}
 	}
-	s.changed(r, n, name, "changed settings of "+name)
-	w.WriteHeader(http.StatusNoContent)
+	pending := s.pendingRestart(ctx, n, x, name)
+	msg := "changed settings of " + name
+	if pending {
+		msg += " (takes effect after restart)"
+	}
+	s.changed(r, n, name, msg)
+	writeJSON(w, http.StatusOK, map[string]bool{"pendingRestart": pending})
+}
+
+// pendingRestart reports whether a running VM's saved definition now
+// differs from what runs, so a change waits for the next shutdown and start.
+func (s *Server) pendingRestart(ctx context.Context, n *node.Node, x hv.ExtDriver, name string) bool {
+	dom, ok := n.Domain(name)
+	if !ok || !running(dom.State) {
+		return false
+	}
+	live, err1 := s.loadDomain(ctx, x, name, false)
+	inact, err2 := s.loadDomain(ctx, x, name, true)
+	return err1 == nil && err2 == nil && virt.NeedsRestart(live, inact)
 }
 
 // domainVolumes lists the storage volumes behind a domain's disks.

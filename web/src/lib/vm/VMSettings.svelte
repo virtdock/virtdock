@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { vmApi, type Settings } from '../api';
+	import { vmApi, type MachineChoices, type Settings } from '../api';
 	import Icon from '../components/Icon.svelte';
 	import { change, isRunning, MiB, type VMProps } from './util';
 	import { session } from '../stores/session.svelte';
@@ -80,6 +80,35 @@
 		const j = i + d;
 		if (j < 0 || j >= boot.length) return;
 		[boot[i], boot[j]] = [boot[j], boot[i]];
+	}
+
+	// ---- machine type ----
+	let machineOpen = $state(false);
+	let machines = $state<MachineChoices | null>(null);
+	let machineErr = $state('');
+	let machine = $state('');
+	let machineSaving = $state(false);
+	async function openMachine() {
+		machineOpen = true;
+		machines = null;
+		machineErr = '';
+		try {
+			machines = await vmApi.machines(node.id, vm.name);
+			machine = machines.current;
+		} catch (e) {
+			machineErr = (e as Error).message;
+		}
+	}
+	const pick = $derived(machines?.choices.find((c) => c.name === machine));
+	function machineLabel(c: MachineChoices['choices'][number]) {
+		const where = c.all ? 'all nodes' : c.nodes.length ? `only ${c.nodes.join(', ')}` : 'this node only';
+		return `${c.name} · ${where}${c.name === machines?.recommended ? ' (recommended)' : ''}${c.name === machines?.current ? ' (current)' : ''}`;
+	}
+	async function saveMachine() {
+		machineSaving = true;
+		const ok = await change(() => vmApi.settings(node.id, vm.name, { machine }), `Machine type set to ${machine}`, reload);
+		machineSaving = false;
+		if (ok) machineOpen = false;
 	}
 
 	// ---- XML ----
@@ -170,14 +199,49 @@
 	<div class="card lg-5">
 		<div class="card-header"><h2 class="card-title">Hardware</h2></div>
 		<dl class="info">
-			<dt>Machine</dt><dd class="mono">{vm.arch} · {vm.machine}</dd>
+			<dt>Machine</dt>
+			<dd>
+				<span class="mono">{cfg.arch} · {cfg.machine}</span>
+				{#if operator && !machineOpen}<button class="btn ghost sm" onclick={openMachine}>Change</button>{/if}
+			</dd>
 			<dt>Firmware</dt><dd>{vm.firmware === 'efi' ? 'UEFI' : 'BIOS'}{vm.secureBoot ? ' · Secure Boot' : ''}</dd>
 			<dt>TPM</dt><dd>{vm.tpm ?? 'none'}</dd>
 			<dt>Video</dt><dd>{vm.video ?? 'none'}</dd>
 			<dt>Graphics</dt><dd>{vm.graphics.map((g) => g.type).join(', ') || 'none'}</dd>
 			<dt>Guest agent channel</dt><dd>{vm.guestAgent ? 'yes' : 'no'}</dd>
 		</dl>
-		<p class="hint" style="padding:0 1rem 1rem">Firmware, machine type and other devices can be changed in the XML below.</p>
+		{#if machineOpen}
+			<div class="machine">
+				{#if machineErr}
+					<div class="alert">{machineErr}</div>
+				{:else if !machines}
+					<div class="muted"><Icon name="loader" size={14} class="spin" /> Reading the machine types of every node…</div>
+				{:else if machines.choices.length === 0}
+					<p class="hint">This VM's machine type has no version to choose from. Change it in the XML below.</p>
+				{:else}
+					<label class="field">
+						<span>Machine type</span>
+						<select class="input mono" bind:value={machine}>
+							{#each machines.choices as c (c.name)}<option value={c.name}>{machineLabel(c)}</option>{/each}
+						</select>
+					</label>
+					{#if pick && !pick.all}
+						<p class="hint warn-text">Only {pick.nodes.join(', ')} can run this machine type, so the VM can't move to the other nodes.{machines.recommended ? ` ${machines.recommended} works on all of them.` : ''}</p>
+					{:else}
+						<p class="hint">Newer machine types add features of newer QEMU versions; most guests don't notice the difference. A VM can only run on nodes that offer its machine type.</p>
+					{/if}
+					{#if machines.unknown?.length}<p class="hint">Couldn't read the machine types of {machines.unknown.join(', ')}.</p>{/if}
+					{#if isRunning(vm.state) && machine !== machines.current}<p class="hint">The VM is running: the change applies after the next shutdown and start.</p>{/if}
+				{/if}
+				<div class="toolbar" style="justify-content:flex-end;margin-top:.5rem">
+					<button class="btn" onclick={() => (machineOpen = false)}>Cancel</button>
+					{#if machines?.choices.length}
+						<button class="btn primary" disabled={machineSaving || machine === machines.current} onclick={saveMachine}><Icon name="save" size={16} /> Save</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+		<p class="hint" style="padding:0 1rem 1rem">Firmware and other devices can be changed in the XML below.</p>
 	</div>
 
 	{#if operator}
@@ -203,6 +267,12 @@
 </div>
 
 <style>
+	.machine {
+		padding: 0 1rem 0.5rem;
+	}
+	.warn-text {
+		color: var(--warning);
+	}
 	.boot.dim {
 		opacity: 0.55;
 	}
