@@ -4,6 +4,7 @@
 	import Icon from '../components/Icon.svelte';
 	import { registry } from '../plugins/registry.svelte';
 	import { live } from '../stores/live.svelte';
+	import { session } from '../stores/session.svelte';
 
 	let { open = $bindable(false) }: { open?: boolean } = $props();
 
@@ -11,7 +12,7 @@
 		// A temporary rebuilt on every derivation, not reactive state.
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity
 		const m = new Map<string, typeof registry.nav>();
-		for (const i of registry.nav) {
+		for (const i of registry.nav.filter((x) => !x.role || session.can(x.role))) {
 			const k = i.section ?? '';
 			m.set(k, [...(m.get(k) ?? []), i]);
 		}

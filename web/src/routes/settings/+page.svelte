@@ -3,7 +3,6 @@
 	import { api, ROLES, type PluginManifest, type Role, type SignInSetup, type User } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
-	import { registry } from '#lib/plugins/registry.svelte.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { attempt, succeeded } from '#lib/stores/toast.svelte.ts';
@@ -229,14 +228,20 @@
 	{/if}
 
 	<section class="card lg-8">
-		<div class="card-header"><Icon name="plug" /><h2 class="card-title">Plugins</h2></div>
+		<div class="card-header">
+			<Icon name="plug" /><h2 class="card-title">Plugins</h2>
+			{#if session.can('admin')}<a class="btn sm" href="/settings/plugins" style="margin-left:auto">Manage plugins</a>{/if}
+		</div>
 		<ul class="plugins">
-			{#each registry.plugins as p (p.id)}
-				<li><strong>{p.name}</strong> <span class="badge">ui</span> <span class="muted mono">{p.id}</span></li>
+			{#each backendPlugins.filter((p) => p.runtime) as p (p.id)}
+				<li><strong>{p.name}</strong> <span class="muted">{p.version}</span> {#if p.description}<div class="muted">{p.description}</div>{/if}</li>
 			{/each}
-			{#each backendPlugins as p (p.id)}
-				<li><strong>{p.name}</strong> <span class="badge">server</span> <span class="muted">{p.version}</span> {#if p.description}<div class="muted">{p.description}</div>{/if}</li>
+			{#each backendPlugins.filter((p) => !p.runtime) as p (p.id)}
+				<li><strong>{p.name}</strong> <span class="badge">built in</span> <span class="muted">{p.version}</span> {#if p.description}<div class="muted">{p.description}</div>{/if}</li>
 			{/each}
+			{#if !backendPlugins.length}
+				<li class="muted">No plugins installed.{#if session.can('admin')} <a href="/settings/plugins">Add one</a> to extend virtdock, for example with updates and rolling maintenance for your nodes.{/if}</li>
+			{/if}
 		</ul>
 	</section>
 

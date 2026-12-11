@@ -36,6 +36,7 @@ func TestAdminRoutesExist(t *testing.T) {
 	s := &Server{}
 	s.vmRoutes(mux)
 	s.hostRoutes(mux)
+	s.pluginRoutes(mux)
 	registered := map[string]bool{}
 	probe := func(pattern string) {
 		defer func() { _ = recover() }() // duplicate registration panics: it exists

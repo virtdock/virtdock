@@ -190,8 +190,8 @@ virtdock, for the local node):
 
 ## Development
 
-How the code is organised, with diagrams: [docs/architecture.md](docs/architecture.md). The API,
-including plugins: [docs/api.md](docs/api.md).
+How the code is organised, with diagrams: [docs/architecture.md](docs/architecture.md). The API:
+[docs/api.md](docs/api.md). Plugins, and how to write one: [docs/plugins.md](docs/plugins.md).
 
 You need Go, Node and helm. For the container targets, you also need Docker.
 

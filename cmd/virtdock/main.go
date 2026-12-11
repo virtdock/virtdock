@@ -20,6 +20,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/plugin"
 	"github.com/virtdock/virtdock/web"
 )
 
@@ -102,11 +103,34 @@ func run() error {
 	if *webDir != "" {
 		ui = os.DirFS(*webDir)
 	}
+	var apiOpts []api.Option
+	var rt *plugin.Runtime
+	if !cfg.Plugins.Disabled {
+		rt = plugin.NewRuntime(cfg, mgr, version)
+		as.SetBearerUsers(api.PluginUser(rt))
+		apiOpts = append(apiOpts, api.WithPlugins(rt))
+	}
+	handler := api.New(cfg, mgr, bus, as, ui, version, apiOpts...)
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           api.New(cfg, mgr, bus, as, ui, version),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig:         tlsCfg,
+	}
+	if rt != nil {
+		// Plugins reach the API on their own loopback listener: plain HTTP,
+		// whatever cfg.Listen and TLS are, authenticated by their token.
+		pln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+		psrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = psrv.Serve(pln) }()
+		defer func() { _ = psrv.Close() }()
+		if err := rt.Start("http://" + pln.Addr().String()); err != nil {
+			return err
+		}
+		defer rt.Stop()
 	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {

@@ -1,13 +1,17 @@
-// Package plugin defines the backend extension point.
+// Package plugin is how virtdock is extended.
 //
-// A plugin is compiled into the binary and registers itself from an init()
-// function (import it for side effects in cmd/virtdock). It gets its own API
-// namespace at /api/plugins/<id>/ (behind authentication) and a manifest that
-// the frontend reads from GET /api/plugins to add navigation entries,
-// dashboard widgets and pages.
+// There are two kinds of plugins:
 //
-// Runtime-loaded frontend bundles (Manifest.Module) are reserved for a later
-// iteration; today the frontend registers matching UI in web/src/lib/plugins.
+//   - Runtime plugins (runtime.go) are installed, updated and removed by
+//     admins in the UI. Each is a package from a GitHub release: a backend
+//     that virtdock runs as a separate process, and a UI module that the
+//     browser loads. See docs/plugins.md.
+//   - Compiled-in plugins implement Plugin and register from an init()
+//     function (import them for side effects in cmd/virtdock). Their UI is
+//     registered in web/src/lib/plugins.
+//
+// Both get an API namespace at /api/plugins/<id>/ behind authentication,
+// and are listed by GET /api/plugins.
 package plugin
 
 import (
@@ -31,8 +35,14 @@ type Manifest struct {
 	Version     string    `json:"version"`
 	Description string    `json:"description,omitempty"`
 	Nav         []NavItem `json:"nav,omitempty"`
-	// Module is the URL of an ES module the frontend may load (future).
-	Module string `json:"module,omitempty"`
+	// Runtime is set for plugins installed at runtime.
+	Runtime bool `json:"runtime,omitempty"`
+	// State of a runtime plugin's backend (see Status.State).
+	State string `json:"state,omitempty"`
+	// UI is what a runtime plugin adds to the web UI, and Assets the URL
+	// prefix its files are served under.
+	UI     *UIManifest `json:"ui,omitempty"`
+	Assets string      `json:"assets,omitempty"`
 }
 
 // Host is what virtdock exposes to plugins.

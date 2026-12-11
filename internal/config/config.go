@@ -52,9 +52,39 @@ type Config struct {
 	// HistorySize is the number of metric samples kept per node.
 	HistorySize int `yaml:"historySize"`
 
-	Auth  AuthConfig   `yaml:"auth"`
-	SSH   SSHConfig    `yaml:"ssh"`
-	Nodes []NodeConfig `yaml:"nodes"`
+	Auth    AuthConfig    `yaml:"auth"`
+	SSH     SSHConfig     `yaml:"ssh"`
+	Nodes   []NodeConfig  `yaml:"nodes"`
+	Plugins PluginsConfig `yaml:"plugins"`
+}
+
+// PluginsConfig controls plugins that admins install at runtime. A plugin
+// runs as a separate process with virtdock's own access to the nodes, so
+// only install plugins you trust.
+type PluginsConfig struct {
+	// Disabled turns off installing and running runtime plugins.
+	Disabled bool `yaml:"disabled"`
+	// AllowedSources are the GitHub repositories plugins may be installed
+	// from, as "github.com/owner/repo"; "github.com/owner/*" allows all of
+	// an owner's repositories. Default: github.com/virtdock/*.
+	AllowedSources []string `yaml:"allowedSources"`
+	// Catalog lists plugins offered in the UI's "Add plugin" dialog, in
+	// addition to the built-in list of official plugins.
+	Catalog []PluginCatalogEntry `yaml:"catalog"`
+	// Dev runs plugins from local directories (an unpacked package with
+	// plugin.json), for plugin development. They can't be updated or removed
+	// in the UI.
+	Dev []string `yaml:"dev"`
+	// GitHubToken is used for GitHub API requests (optional; raises the rate
+	// limit and allows private repositories). ${VAR} is read from the
+	// environment.
+	GitHubToken string `yaml:"githubToken"`
+}
+
+type PluginCatalogEntry struct {
+	Source      string `yaml:"source" json:"source"`
+	Name        string `yaml:"name" json:"name"`
+	Description string `yaml:"description" json:"description"`
 }
 
 type SSHConfig struct {
@@ -183,7 +213,8 @@ func Default() *Config {
 			Local:      LocalAuthConfig{Mode: "auto"},
 			SessionTTL: Duration{12 * time.Hour},
 		},
-		SSH: SSHConfig{UseSSHConfig: boolPtr(true), UseAgent: boolPtr(true)},
+		SSH:     SSHConfig{UseSSHConfig: boolPtr(true), UseAgent: boolPtr(true)},
+		Plugins: PluginsConfig{AllowedSources: []string{"github.com/virtdock/*"}},
 	}
 }
 
@@ -221,6 +252,12 @@ func (c *Config) normalize() error {
 		c.SSH.UseAgent = boolPtr(true)
 	}
 	c.DataDir = ExpandHome(c.DataDir)
+	if len(c.Plugins.AllowedSources) == 0 {
+		c.Plugins.AllowedSources = []string{"github.com/virtdock/*"}
+	}
+	for i, d := range c.Plugins.Dev {
+		c.Plugins.Dev[i] = ExpandHome(d)
+	}
 	if c.Auth.Local.Mode == "" {
 		c.Auth.Local.Mode = "auto"
 	}

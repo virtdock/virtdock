@@ -121,6 +121,14 @@ config:
     #    clientSecret: ${GITHUB_CLIENT_SECRET}
     #    allowedUsers: [your-github-login]
     #    adminUsers: [your-github-login]
+  # Plugins installed in Settings -> Plugins (docs/plugins.md). They are
+  # downloaded from GitHub (the pod needs outbound HTTPS), kept in
+  # /data/plugins (lost on restart without persistence) and run inside the
+  # container, so their memory counts against resources.limits.
+  # plugins:
+  #   disabled: true                    # no installing or running plugins
+  #   allowedSources: [github.com/virtdock/*]   # the default
+  #   githubToken: ${GITHUB_TOKEN}      # optional, from extraEnv
 
 # The SSH private key virtdock uses to reach ssh:// nodes, and the known_hosts
 # that verifies them. Mounted read-only at /etc/virtdock/ssh.
@@ -196,8 +204,9 @@ readinessProbe:
   failureThreshold: 3
 
 # /data holds what virtdock remembers: nodes added in the UI, the session
-# signing key (without it every restart signs everybody out) and hosts trusted
-# with acceptNewHostKeys.
+# signing key (without it every restart signs everybody out), hosts trusted
+# with acceptNewHostKeys, and installed plugins with their data (a few MB
+# each).
 persistence:
   enabled: true
   # Use an existing PVC instead of creating one.

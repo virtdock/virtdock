@@ -228,6 +228,63 @@ export interface PluginManifest {
 	version: string;
 	description?: string;
 	nav?: { label: string; path: string; icon?: string }[];
+	/** Installed at runtime (rather than compiled in). */
+	runtime?: boolean;
+	state?: PluginState;
+	ui?: PluginUI;
+	/** URL prefix of the plugin's UI files. */
+	assets?: string;
+}
+
+/** What a runtime plugin adds to the UI (plugin.json "ui"). */
+export interface PluginUI {
+	module: string;
+	styles?: string[];
+	nav?: { id: string; label: string; path: string; icon?: string; order?: number; role?: Role }[];
+	pages?: { path: string; title: string; role?: Role }[];
+	nodeTabs?: { id: string; label: string; icon?: string; order?: number; role?: Role }[];
+	widgets?: { id: string; size?: string; order?: number; role?: Role }[];
+}
+
+export type PluginState = 'running' | 'starting' | 'crashed' | 'stopped' | 'disabled' | 'ready' | 'failed';
+
+export interface PluginRelease {
+	version: string;
+	published?: string;
+	notes?: string;
+	url?: string;
+}
+
+/** A runtime plugin, as admins manage it. */
+export interface PluginStatus {
+	id: string;
+	name: string;
+	version: string;
+	description?: string;
+	homepage?: string;
+	source: string;
+	dev?: boolean;
+	enabled: boolean;
+	installedAt?: string;
+	state: PluginState;
+	detail?: string;
+	busy?: 'installing' | 'updating' | 'removing';
+	latest?: PluginRelease;
+	updateAvailable?: boolean;
+	latestError?: string;
+	hasBackend: boolean;
+	hasUI: boolean;
+}
+
+export interface PluginCatalogItem {
+	source: string;
+	name: string;
+	description: string;
+	official: boolean;
+	allowed: boolean;
+	installedId?: string;
+	latest?: PluginRelease;
+	error?: string;
 }
 
 export class ApiError extends Error {
@@ -305,6 +362,15 @@ export const api = {
 	jobs: () => request<Job[]>('GET', '/api/jobs'),
 	cancelJob: (job: string) => request<void>('POST', `/api/jobs/${enc(job)}/cancel`, {}),
 	plugins: () => request<PluginManifest[]>('GET', '/api/plugins'),
+	installedPlugins: () => request<PluginStatus[]>('GET', '/api/plugins/installed'),
+	pluginCatalog: () => request<PluginCatalogItem[]>('GET', '/api/plugins/catalog'),
+	checkPluginUpdates: () => request<PluginStatus[]>('POST', '/api/plugins/check', {}),
+	installPlugin: (source: string) => request<Job>('POST', '/api/plugins/install', { source }),
+	updatePlugins: (ids: string[]) => request<Job[]>('POST', '/api/plugins/update', { ids }),
+	removePlugins: (ids: string[]) => request<void>('POST', '/api/plugins/remove', { ids }),
+	enablePlugins: (ids: string[], enabled: boolean) => request<void>('POST', '/api/plugins/enable', { ids, enabled }),
+	restartPlugin: (id: string) => request<void>('POST', `/api/plugins/installed/${enc(id)}/restart`, {}),
+	pluginLogs: (id: string) => request<string[]>('GET', `/api/plugins/installed/${enc(id)}/logs`),
 	info: () => request<{ version: string; pollInterval: number; historySize: number }>('GET', '/api/info'),
 
 	authConfig: () => request<AuthConfig>('GET', '/api/auth/config'),

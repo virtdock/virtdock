@@ -42,6 +42,18 @@ var adminRoutes = map[string]bool{
 	"DELETE /api/nodes/{id}/domains/{name}/filesystems/{tag}": true,
 	"POST /api/nodes/{id}/domains/{name}/hostdevs":            true,
 	"DELETE /api/nodes/{id}/domains/{name}/hostdevs/{dev}":    true,
+	// Plugins run code with virtdock's access to every node.
+	"GET /api/plugins/installed":               true,
+	"GET /api/plugins/catalog":                 true,
+	"POST /api/plugins/check":                  true,
+	"POST /api/plugins/install":                true,
+	"POST /api/plugins/update":                 true,
+	"POST /api/plugins/remove":                 true,
+	"POST /api/plugins/enable":                 true,
+	"POST /api/plugins/installed/{id}/restart": true,
+	"GET /api/plugins/installed/{id}/logs":     true,
+	// Plugins only (checked in the handler).
+	"POST /api/nodes/{id}/exec": true,
 }
 
 // Reads that are more than looking: interactive consoles, and the domain
@@ -81,6 +93,11 @@ func authorize(mux *http.ServeMux) http.Handler {
 			strings.HasPrefix(path, "/api/users") || path == "/api/healthz" || pattern == "/api/" {
 			mux.ServeHTTP(w, r)
 			return
+		}
+		// A pattern without a method (a plugin's proxied routes) is judged
+		// by the request's method.
+		if !strings.Contains(pattern, " ") {
+			pattern = r.Method + " " + pattern
 		}
 		need := requiredRole(pattern)
 		if !auth.RoleFrom(r.Context()).AtLeast(need) {

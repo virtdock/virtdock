@@ -14,6 +14,8 @@ class LiveState {
 	connected = $state(false);
 	/** Bumped when a VM's configuration changes ("domain" events), keyed node/name. */
 	domainRev = $state<Record<string, number>>({});
+	/** Bumped when runtime plugins change (installed, updated, removed…). */
+	pluginsRev = $state(0);
 	historySize = 720;
 
 	private es?: EventSource;
@@ -58,6 +60,7 @@ class LiveState {
 			this.activity = [JSON.parse(e.data), ...this.activity].slice(0, 200);
 		});
 		es.addEventListener('job', (e) => this.upsertJob(JSON.parse(e.data)));
+		es.addEventListener('plugins', () => this.pluginsRev++);
 		es.addEventListener('domain', (e) => {
 			const { node, name } = JSON.parse(e.data);
 			const k = `${node}/${name}`;
@@ -105,6 +108,7 @@ class LiveState {
 		if (i >= 0) this.jobs[i] = j;
 		else this.jobs = [j, ...this.jobs];
 		if (prev?.status === 'running' && j.status === 'done') toasts.push('success', j.title + ' completed');
+		if (prev?.status === 'running' && j.kind.startsWith('plugin-')) this.pluginsRev++;
 		if (prev?.status === 'running' && j.status === 'failed') toasts.push('error', `${j.title} failed: ${j.error}`, 12000);
 	}
 }

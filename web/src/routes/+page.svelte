@@ -26,7 +26,7 @@
 	</div>
 {:else}
 	<div class="grid">
-		{#each registry.widgets as w (w.id)}
+		{#each registry.widgets.filter((x) => !x.role || session.can(x.role)) as w (w.id)}
 			<section class={w.size ?? ''}>
 				<w.component {...w.props ?? {}} />
 			</section>

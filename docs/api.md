@@ -49,8 +49,20 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | PATCH  | `/api/users/{uid}` `{role}`                   | admin: set `pending`, `viewer`, `operator` or `admin` |
 | POST   | `/api/users/{uid}/signout`                    | admin: end all of the user's sessions |
 | DELETE | `/api/users/{uid}`                            | admin: forget the user (signs them out) |
+| GET    | `/api/plugins`                                | UI contributions of built-in and installed plugins |
+| GET    | `/api/plugins/installed`, `/api/plugins/catalog` | admin: installed plugins with update status; plugins on offer |
+| POST   | `/api/plugins/install` `{source}`             | admin: install the latest release of a GitHub repository (job) |
+| POST   | `/api/plugins/update` `{ids}`, `/api/plugins/remove` `{ids}` | admin: update or remove these plugins |
+| POST   | `/api/plugins/enable` `{ids, enabled}`        | admin: start or stop these plugins |
+| POST   | `/api/plugins/check`                          | admin: look for new releases now |
+| POST   | `/api/plugins/installed/{id}/restart`, GET `…/logs` | admin: restart a plugin; its recent output |
+| any    | `/api/plugins/{id}/…`                         | forwarded to the plugin's backend ([plugins.md](plugins.md)) |
+| POST   | `/api/nodes/{id}/exec` `{command, timeoutSeconds}` | plugins only: run a command on the node |
 
 ## Extending
+
+Plugins installed at runtime (from GitHub releases, managed under Settings → Plugins) are
+described in [plugins.md](plugins.md). Changes built into virtdock itself use these hooks:
 
 - **Backend:** implement `plugin.Plugin` and call `plugin.Register` from `init()`. Your routes are
   served under `/api/plugins/<id>/` behind authentication, and the manifest appears in

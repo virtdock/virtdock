@@ -93,14 +93,15 @@ func RoleFrom(ctx context.Context) Role {
 }
 
 type Service struct {
-	cfg       *config.Config
-	secret    []byte
-	localMode string // none, pam, disabled
-	local     adminRules
-	providers map[string]*provider
-	order     []string
-	osUser    *User
-	users     *store
+	cfg        *config.Config
+	bearerUser func(token string) *User
+	secret     []byte
+	localMode  string // none, pam, disabled
+	local      adminRules
+	providers  map[string]*provider
+	order      []string
+	osUser     *User
+	users      *store
 
 	// setupToken lets the first user become admin while there is none.
 	tokenMu    sync.Mutex
@@ -400,7 +401,20 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request, u User, rules a
 	return stored, nil
 }
 
+// SetBearerUsers lets callers authenticate with "Authorization: Bearer
+// <token>": fn returns the user a token belongs to, or nil. Plugins use this
+// to call the API with their own token.
+func (s *Service) SetBearerUsers(fn func(token string) *User) { s.bearerUser = fn }
+
 func (s *Service) userFromRequest(r *http.Request) *User {
+	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		// A token that doesn't match is refused outright, rather than
+		// falling back to a cookie or the no-sign-in user.
+		if s.bearerUser == nil {
+			return nil
+		}
+		return s.bearerUser(strings.TrimSpace(tok))
+	}
 	if s.localMode == "none" {
 		return s.osUser
 	}

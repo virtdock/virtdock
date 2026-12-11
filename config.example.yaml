@@ -145,3 +145,18 @@ auth:
   #
   # OAuth callback URL to register with the provider:
   #   <baseURL>/api/auth/oauth/<id>/callback
+
+# Runtime plugins, installed from Settings → Plugins (see docs/plugins.md).
+# Plugins run as separate programs next to virtdock, with admin access to its
+# API, so only install plugins you trust.
+plugins:
+  # disabled: true                       # no installing or running plugins
+  allowedSources:                        # GitHub repositories plugins may come from
+    - github.com/virtdock/*
+  # catalog:                             # extra entries for the "Add plugin" dialog
+  #   - source: github.com/me/my-plugin
+  #     name: My plugin
+  #     description: Does a thing
+  # githubToken: ${GITHUB_TOKEN}         # optional: higher rate limit, private repos
+  # dev:                                 # run plugins from a checkout (plugin development)
+  #   - ~/src/my-plugin

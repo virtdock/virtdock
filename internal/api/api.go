@@ -36,12 +36,16 @@ type Server struct {
 	bus     *events.Bus
 	auth    *auth.Service
 	plugins []plugin.Manifest
+	rt      *plugin.Runtime
 	version string
 }
 
 // New builds the full HTTP handler: API, auth and the static web UI.
-func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Service, web fs.FS, version string) http.Handler {
+func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Service, web fs.FS, version string, opts ...Option) http.Handler {
 	s := &Server{cfg: cfg, nodes: nodes, bus: bus, auth: as, version: version}
+	for _, o := range opts {
+		o(s)
+	}
 	mux := http.NewServeMux()
 	as.Routes(mux)
 
@@ -102,9 +106,7 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 	s.hostRoutes(mux)
 
 	s.plugins = plugin.Mount(mux, plugin.Host{Nodes: nodes, Bus: bus})
-	mux.HandleFunc("GET /api/plugins", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, append([]plugin.Manifest{}, s.plugins...))
-	})
+	s.pluginRoutes(mux)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})

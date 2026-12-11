@@ -186,6 +186,16 @@ func levelFromPriority(p int) string {
 	return "info"
 }
 
+// Exec runs a shell command on the host as the node's SSH user (or the user
+// running virtdock, for a local node) and returns its standard output. It is
+// only offered to plugins, which run with virtdock's own access anyway.
+func (n *Node) Exec(ctx context.Context, cmd string) ([]byte, error) {
+	if !n.capabilities().Exec {
+		return nil, fmt.Errorf("%s can't run commands (its transport has no shell)", n.cfg.Name)
+	}
+	return n.t.Exec(ctx, cmd)
+}
+
 // Power reboots or powers off the host itself.
 func (n *Node) Power(ctx context.Context, action string) error {
 	if action != "reboot" && action != "poweroff" {

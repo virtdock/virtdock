@@ -6,6 +6,7 @@
 	import { setUnauthorizedHandler } from '#lib/api.ts';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import { installPlugins } from '#lib/plugins/index.ts';
+	import { runtimePlugins } from '#lib/plugins/runtime.svelte.ts';
 	import Header from '#lib/shell/Header.svelte';
 	import Pending from '#lib/shell/Pending.svelte';
 	import Sidebar from '#lib/shell/Sidebar.svelte';
@@ -42,6 +43,12 @@
 	// Start live updates once signed in and approved.
 	$effect(() => {
 		if (session.user && !pending && !isLogin) live.start();
+	});
+
+	// Plugins installed at runtime: load their UI, and again when they change.
+	$effect(() => {
+		void live.pluginsRev;
+		if (session.user && !pending && !isLogin) runtimePlugins.load();
 	});
 </script>
 

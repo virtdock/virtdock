@@ -409,6 +409,12 @@ func (n *Node) pollOnce(ctx context.Context, drv hv.Driver) error {
 	n.prev = cur
 	n.domains = doms
 	if !first {
+		// A refresh right after a tick can land in the same millisecond
+		// (mock nodes answer instantly); keep timestamps unique, the UI keys
+		// on them.
+		if l := len(n.history); l > 0 && n.history[l-1].T >= p.T {
+			n.history = n.history[:l-1]
+		}
 		n.history = append(n.history, p)
 		if len(n.history) > n.histN {
 			n.history = n.history[len(n.history)-n.histN:]

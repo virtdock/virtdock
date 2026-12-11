@@ -25,7 +25,10 @@
 		key,
 		search,
 		empty = 'Nothing here yet.',
-		caption
+		caption,
+		selectable = false,
+		selected = $bindable([]),
+		toolbar
 	}: {
 		rows: T[];
 		columns: Column<T>[];
@@ -35,7 +38,13 @@
 		search?: (row: T) => string;
 		empty?: string;
 		caption?: string;
+		/** Adds a checkbox per row; the keys of checked rows are in `selected`. */
+		selectable?: boolean;
+		selected?: string[];
+		/** Extra controls in the toolbar, e.g. actions for the selected rows. */
+		toolbar?: Snippet;
 	} = $props();
+
 
 	let query = $state('');
 	let sortKey = $state<string | null>(null);
@@ -57,6 +66,22 @@
 		return r;
 	});
 
+	const visibleKeys = $derived(view.map(key));
+	const allChecked = $derived(visibleKeys.length > 0 && visibleKeys.every((k) => selected.includes(k)));
+	const someChecked = $derived(!allChecked && visibleKeys.some((k) => selected.includes(k)));
+
+	function toggleRow(k: string) {
+		selected = selected.includes(k) ? selected.filter((x) => x !== k) : [...selected, k];
+	}
+	function toggleAll() {
+		selected = allChecked ? selected.filter((k) => !visibleKeys.includes(k)) : [...new Set([...selected, ...visibleKeys])];
+	}
+	// Forget selected rows that no longer exist.
+	$effect(() => {
+		const keys = new Set(rows.map(key));
+		if (selected.some((k) => !keys.has(k))) selected = selected.filter((k) => keys.has(k));
+	});
+
 	function toggleSort(c: Column<T>) {
 		if (!c.sort) return;
 		if (sortKey === c.key) sortDir = sortDir === 1 ? -1 : 1;
@@ -68,13 +93,16 @@
 </script>
 
 <div class="dt">
-	{#if search}
+	{#if search || toolbar}
 		<div class="toolbar">
-			<label class="search">
-				<span class="sr-only">Filter</span>
-				<input class="input" type="search" placeholder="Filter…" bind:value={query} />
-			</label>
-			<span class="muted count">{view.length} of {rows.length}</span>
+			{#if search}
+				<label class="search">
+					<span class="sr-only">Filter</span>
+					<input class="input" type="search" placeholder="Filter…" bind:value={query} />
+				</label>
+				<span class="muted count">{view.length} of {rows.length}</span>
+			{/if}
+			{#if toolbar}<div class="extra">{@render toolbar()}</div>{/if}
 		</div>
 	{/if}
 
@@ -82,6 +110,18 @@
 		{#if caption}<caption class="sr-only">{caption}</caption>{/if}
 		<thead>
 			<tr>
+				{#if selectable}
+					<th class="check">
+						<input
+							type="checkbox"
+							aria-label="Select all"
+							checked={allChecked}
+							indeterminate={someChecked}
+							disabled={!visibleKeys.length}
+							onchange={toggleAll}
+						/>
+					</th>
+				{/if}
 				{#each columns as c (c.key)}
 					<th
 						scope="col"
@@ -106,7 +146,12 @@
 		</thead>
 		<tbody>
 			{#each view as row (key(row))}
-				<tr>
+				<tr class:selected={selectable && selected.includes(key(row))}>
+					{#if selectable}
+						<td class="check">
+							<input type="checkbox" aria-label="Select" checked={selected.includes(key(row))} onchange={() => toggleRow(key(row))} />
+						</td>
+					{/if}
 					{#each columns as c (c.key)}
 						<td
 							data-label={c.hideLabel || c.primary || c.actions ? undefined : c.label}
@@ -120,7 +165,7 @@
 				</tr>
 			{:else}
 				<tr class="empty-row">
-					<td colspan={columns.length}><div class="empty">{query ? 'No matches.' : empty}</div></td>
+					<td colspan={columns.length + (selectable ? 1 : 0)}><div class="empty">{query ? 'No matches.' : empty}</div></td>
 				</tr>
 			{/each}
 		</tbody>
@@ -142,6 +187,27 @@
 	.search {
 		flex: 1;
 		max-width: 20rem;
+	}
+	.extra {
+		margin-left: auto;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		align-items: center;
+	}
+	th.check,
+	td.check {
+		width: 2.5rem;
+		padding-right: 0;
+	}
+	.check input {
+		width: 1rem;
+		height: 1rem;
+		accent-color: var(--accent);
+		cursor: pointer;
+	}
+	tr.selected {
+		background: color-mix(in srgb, var(--accent) 8%, transparent);
 	}
 	.count {
 		font-size: 0.75rem;
@@ -250,6 +316,10 @@
 		}
 		tr.empty-row {
 			display: block;
+		}
+		td.check {
+			grid-column: 1 / -1;
+			width: auto;
 		}
 	}
 </style>

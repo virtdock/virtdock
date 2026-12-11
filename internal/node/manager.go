@@ -285,6 +285,12 @@ func (m *Manager) Jobs() []Job {
 	return out
 }
 
+// RunJob starts fn as a background job that shows up in the jobs list, like
+// a migration does. nodeID may be empty for jobs that aren't about one node.
+func (m *Manager) RunJob(kind, title string, user JobUser, nodeID string, fn func(ctx context.Context, c *JobCtl) error) Job {
+	return m.startJob(kind, title, user, nodeID, fn)
+}
+
 func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, fn func(ctx context.Context, c *JobCtl) error) Job {
 	ctx, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
 	m.jobsMu.Lock()

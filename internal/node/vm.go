@@ -127,7 +127,11 @@ func (n *Node) pollVMStats(ctx context.Context, drv hv.Driver, doms []hv.Domain)
 		default:
 			p.MemTotal = st.MemCurrent
 		}
-		h := append(n.vmHist[st.UUID], p)
+		h := n.vmHist[st.UUID]
+		if l := len(h); l > 0 && h[l-1].T >= p.T {
+			h = h[:l-1] // same millisecond as the last sample: replace it
+		}
+		h = append(h, p)
 		if len(h) > n.histN {
 			h = h[len(h)-n.histN:]
 		}

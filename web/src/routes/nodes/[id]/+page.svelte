@@ -14,7 +14,7 @@
 
 	const id = $derived(page.params.id ?? '');
 	const node = $derived(live.byId(id));
-	const tabs = $derived(node ? registry.nodeTabs.filter((t) => !t.when || t.when(node)) : []);
+	const tabs = $derived(node ? registry.nodeTabs.filter((t) => (!t.when || t.when(node)) && (!t.role || session.can(t.role))) : []);
 	const active = $derived(tabs.find((t) => t.id === page.url.searchParams.get('tab')) ?? tabs[0]);
 
 	let power = $state<'reboot' | 'poweroff' | null>(null);
@@ -90,7 +90,7 @@
 
 	{#if active}
 		{#key active.id}
-			<active.component {node} />
+			<active.component {node} {...active.props ?? {}} />
 		{/key}
 	{/if}
 
