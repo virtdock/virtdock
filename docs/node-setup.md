@@ -41,7 +41,7 @@ And the user accounts:
 | your own account            | node              | Installing everything with `sudo`. |
 | `virtdock`                  | node              | virtdock logs in to the node as this user (created in step 5). Member of `libvirt`, no password, SSH key only. |
 | `virtdock` (service user)   | virtdock machine  | Only with the `.deb` / `.rpm`: the system user the service runs as. It holds the private key. Not the same account as the one on the node, even though the name is the same. |
-| `root`                      | node              | Only for migration: libvirtd runs as root and connects to the other node itself (step 9). |
+| `root`                      | node              | Only for migration: libvirtd runs as root and connects to the other node itself (step 9, [migration](migration.md#prepare-the-nodes)). |
 
 The key pair ties it together: the **private** key stays with virtdock (on the virtdock machine,
 or in a Secret / mounted file), and the **public** key goes in `~virtdock/.ssh/authorized_keys` on
@@ -74,7 +74,7 @@ on the node.
 | `KEY`       | the virtdock machine / your computer | virtdock's private key file (step 6 sets it) | `~/.ssh/id_ed25519` |
 | `NIC`       | the node                      | The network card to bridge (step 8) | `enp1s0` |
 | `MAC`       | the node                      | That card's MAC address; step 8 reads it from the card | |
-| `PEER`      | the node                      | The other node, for migration (step 9) | `hv2.lan` |
+| `PEER`      | the node                      | The other node, for migration ([migration](migration.md#prepare-the-nodes)) | `hv2.lan` |
 
 ```sh
 # on the virtdock machine / your computer
@@ -797,166 +797,16 @@ sudo virsh net-start lan
 sudo virsh net-autostart lan
 ```
 
+Use the **same network name on every node**, even on a node whose bridge you set up some other
+way: a VM can only migrate to a node that has its network. `virsh -c qemu:///system net-list
+--all` shows what a node has.
+
 ## 9. Optional: migration between nodes
 
-Migration is peer-to-peer: the **source** host's libvirtd, running as root, connects to the
-**target** host over SSH itself. virtdock doesn't relay it. So each node's root needs an SSH key
-that the other nodes accept.
-
-You don't need to allow root logins for this. Let root log in as the other node's `virtdock`
-user, which is in the `libvirt` group:
-
-```sh
-# on every node: create root's key (once) and print it
-sudo test -f /root/.ssh/id_ed25519 || sudo ssh-keygen -t ed25519 -N '' -f /root/.ssh/id_ed25519
-sudo cat /root/.ssh/id_ed25519.pub
-```
-
-This is root's key in `/root/.ssh`, **not** virtdock's key from step 6 and not the `virtdock`
-user's own: libvirtd runs as root, so that's the key it offers. Its comment is `root@<hostname>`.
-
-Add each node's root key to `~virtdock/.ssh/authorized_keys` on the **other** nodes (append with
-`tee -a`, as in step 6), and accept the host keys once from each side. Here one node connects to
-the other directly; virtdock and your computer aren't involved:
-
-```sh
-# on each node, with PEER set to the other node's address (on hv1: PEER=hv2.lan, on hv2: PEER=hv1.lan)
-PEER=hv2.lan
-sudo virsh -c "qemu+ssh://virtdock@$PEER/system" list --all   # answer yes if the fingerprint matches
-```
-
-That's the same connection a migration makes, so a VM list (even an empty one) means this
-direction works. Run it on both nodes: each direction needs its own key. If it asks for
-`virtdock@...'s password`, the peer doesn't have this node's root key; compare
-`sudo ssh-keygen -lf /root/.ssh/id_ed25519.pub` here with `sudo ssh-keygen -lf
-~virtdock/.ssh/authorized_keys` on the peer.
-
-Then tell virtdock to use that user for each node, in the node's settings or the config:
-
-```yaml
-nodes:
-  - name: hv1
-    uri: ssh://virtdock@hv1.lan
-    migrationURI: qemu+ssh://virtdock@hv1.lan/system
-  - name: hv2
-    uri: ssh://virtdock@hv2.lan
-    migrationURI: qemu+ssh://virtdock@hv2.lan/system
-```
-
-Also:
-
-- **Firewall:** live migration sends the VM's memory directly between the QEMU processes on
-  TCP ports **49152–49215**. Open them on every node that receives VMs:
-  `sudo firewall-cmd --permanent --add-port=49152-49215/tcp && sudo firewall-cmd --reload`.
-  Debian's and Fedora Server's default zone only allows SSH; Fedora Workstation's already allows
-  1025–65535. `sudo firewall-cmd --list-all` shows what the zone of the node's interface allows.
-- **Names:** the nodes must resolve each other's hostnames. If they don't (a host called
-  `fedora` or `debian` usually doesn't), use addresses in `migrationURI`:
-  `qemu+ssh://virtdock@192.168.1.12/system`.
-- **CPUs:** live migration between different CPU generations needs a CPU model both support. The
-  default `host-model` usually works between similar machines; use a named model (e.g.
-  `x86-64-v3`) for mixed hardware.
-- **Storage:** with shared storage (NFS, Ceph…), mount it at the same path on every node (see
-  [Shared storage over NFS](#shared-storage-over-nfs)). Without it, use *Copy storage*; the
-  target needs a pool at the same path (step 4 does that for `/var/lib/libvirt/images`).
-- **Time:** keep the clocks in sync (`chrony` or `systemd-timesyncd`, on by default on all three).
-
-### Shared storage over NFS
-
-With the VM disks on an NFS share that every node mounts, a live migration only copies memory,
-and a VM can be started on another node if its own node is down. The NAS then holds every disk
-on it, so it becomes the one machine they all depend on.
-
-The part that usually goes wrong is permissions. When a VM starts, libvirt checks the disk and
-hands it to the QEMU user, and that user differs per distribution: `libvirt-qemu` (uid 64055) on
-Debian and Ubuntu, `qemu` (uid 107) on Fedora. The NAS has never heard of either. So the share
-must:
-
-- let **root** on the nodes act as root (no root squash), so libvirt can change a disk's owner;
-- use **NFSv3**, which sends plain user ids. With NFSv4 the NAS may refuse an owner it doesn't
-  know, and the VM fails with `Cannot access storage file ... (as uid:64055, gid:64055):
-  Permission denied`;
-- let **any user** read and write, because the NAS's own permission rules can block the QEMU
-  user even when the files look like `rwxrwxrwx`.
-
-Restrict the export to the nodes' addresses: anyone root on a node is root on this share.
-
-**1. Export the share from the NAS.**
-
-<details>
-<summary>Synology DSM</summary>
-
-1. **Control Panel → Shared Folder → Create**. Untick **Enable Recycle Bin** (it would show up as
-   a `#recycle` volume in the pool).
-2. **Edit → NFS Permissions → Create**, once per node address: Privilege **Read/Write**, Squash
-   **No mapping**, Security **sys**; tick *asynchronous*, *non-privileged ports* and *access
-   mounted subfolders*. "Map root to admin" or "Map all users to admin" don't work: libvirt can
-   then create a file but not set its owner (`Operation not permitted`).
-3. Give **Everyone** read and write. In **File Station**: right-click the folder → **Properties
-   → Permission → Create** → Everyone, Allow, Read & Write, for this folder, child folders and
-   files; then tick *Apply to this folder, sub-folders and files*. Or over SSH on the NAS
-   (Control Panel → Terminal & SNMP → Enable SSH service):
-
-   ```sh
-   sudo synoacltool -add /volume1/virtdock 'everyone:*:allow:rwxpdDaARWcCo:fd--'
-   sudo synoacltool -get /volume1/virtdock     # should list an "everyone" line
-   ```
-
-</details>
-
-<details>
-<summary>A Linux NFS server</summary>
-
-```sh
-# /etc/exports, one line; then: sudo exportfs -ra
-/srv/virtdock  192.168.1.11(rw,sync,no_root_squash,no_subtree_check) 192.168.1.12(rw,sync,no_root_squash,no_subtree_check)
-```
-
-```sh
-sudo chmod 1777 /srv/virtdock
-```
-
-</details>
-
-**2. Install the NFS client on every node.**
-
-<details>
-<summary>Debian / Ubuntu</summary>
-
-```sh
-sudo apt install nfs-common
-```
-
-</details>
-
-<details>
-<summary>Fedora</summary>
-
-```sh
-sudo dnf install nfs-utils
-sudo setsebool -P virt_use_nfs 1     # lets SELinux allow QEMU to use disks on NFS
-```
-
-</details>
-
-**3. Create the pool in virtdock**, on each node: **Storage → Create pool → Network file system
-(NFS)**. Use the **same name and mount point** on every node (for example `nas` and `/mnt/nas`):
-a VM's disk path, like `/mnt/nas/vm1.qcow2`, must exist on the node it moves to. Keep **NFS
-version** at **NFSv3**.
-
-**4. Check it on each node**, as the QEMU user (`libvirt-qemu` on Debian/Ubuntu, `qemu` on
-Fedora):
-
-```sh
-QEMU_USER=libvirt-qemu     # qemu on Fedora
-mount | grep /mnt/nas      # should say vers=3
-sudo -u "$QEMU_USER" ls -ln /mnt/nas/ && echo LIST-OK
-sudo -u "$QEMU_USER" touch /mnt/nas/qemu-test && echo WRITE-OK; sudo rm -f /mnt/nas/qemu-test
-sudo touch /mnt/nas/x && sudo chown "$QEMU_USER" /mnt/nas/x && echo CHOWN-OK; sudo rm -f /mnt/nas/x
-```
-
-All three must print OK. In the migrate dialog virtdock then sees that the disks are on shared
-storage and suggests *storage is on a shared location*.
+To move VMs between nodes, each node needs a few more things: root SSH keys between the nodes,
+open migration ports, and matching networks. Shared storage over NFS is optional.
+[Migrating VMs between nodes](migration.md) covers it all, including what a VM needs to be able
+to move between different CPUs and QEMU versions.
 
 ## 10. Add the node in virtdock
 
@@ -986,7 +836,6 @@ virtdock's log: `journalctl -u virtdock` on the virtdock machine for the package
 | ------- | ------------- |
 | `unknown host key for hv1.lan:22` | The node's host key isn't trusted yet. Record it as in step 6 (for Kubernetes, patch the Secret's `known_hosts`; no restart needed), or set `ssh.acceptNewHostKeys: true`. |
 | `unable to authenticate` on a node added to an existing virtdock | The node has a key, but not the one virtdock uses. Copy virtdock's line from a node that works (step 6, "Adding a node to a virtdock that already manages others"). |
-| Step 9 test asks for `virtdock@...'s password` | The peer doesn't accept this node's **root** key; the `virtdock` user's or virtdock's key doesn't count here. Compare fingerprints as described in step 9. |
 | A machine that used to log in gets `Permission denied (publickey)` | Its line in `~virtdock/.ssh/authorized_keys` was overwritten, often while adding another key in an editor. List the keys with `sudo ssh-keygen -lf ~virtdock/.ssh/authorized_keys` and add it back with `tee -a`. |
 | `host key for hv1.lan:22 CHANGED (possible MITM)` | If you didn't just reinstall the node, find out why before going on. If you did, it has a new host key: remove the old line from virtdock's `known_hosts` (`ssh-keygen -R hv1.lan -f <file>`) and accept the new one. |
 | `ssh` asks for `virtdock@hv1.lan's password` | The private key wasn't used: you ran the test on the node instead of where the private key is, or the key file doesn't exist (`Identity file ... not accessible`). The `virtdock` user has no password, so a password never works. |
@@ -1000,6 +849,4 @@ virtdock's log: `journalctl -u virtdock` on the virtdock machine for the package
 | Node unreachable after step 8 | Wait for the rollback (`at` queue `b`, 15 minutes), which puts the old config back. At the console, `ip -br addr` shows what happened. NetworkManager: often `nmcli con down` cut the SSH session before `nmcli con up br0` ran; run `sudo nmcli con up br0-$NIC; sudo nmcli con up br0`, or bring the old profile back with `sudo nmcli con up <old>`. |
 | Node back after step 8, but on a different address | The bridge got its own MAC address, so DHCP gave it a new lease. Set the card's MAC on the bridge (`hwaddress ether`, `macaddress:`, `MACAddress=` or `bridge.mac-address`, depending on the variant) and reboot, or add a DHCP reservation. |
 | `mkdir: cannot create directory '/var/lib/virtdock'` | You ran the package-install key commands (step 6) on a machine without the virtdock package, often the node. Use the block for how you run virtdock. |
-| VM won't start: `Cannot access storage file '/mnt/...' (as uid:64055, ...): Permission denied` | The disk is on NFS and the QEMU user can't read it. Check the share as in [Shared storage over NFS](#shared-storage-over-nfs) step 4: `ls` denied means the NAS's permissions block unknown users (give Everyone read/write); a failed `chown` means root squash or NFSv4 (use No mapping and NFSv3). |
-| Upload or new disk on NFS: `Failed to create file ...: Operation not permitted` | The NAS maps root to another user ("Map root to admin"), so libvirt can't set the file's owner. Use **No mapping**. |
 | `nmcli: command not found` | The node doesn't use NetworkManager (normal on Debian servers). Use the ifupdown variant in step 8. |

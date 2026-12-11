@@ -1,4 +1,4 @@
-# Nodes, images and migration
+# Nodes and images
 
 ## Connecting nodes
 
@@ -75,25 +75,5 @@ device type.
 
 ## Migration
 
-Migration is **peer-to-peer**: the source libvirtd connects to the target itself
-(`qemu+ssh://<target>/system` by default, override with `migrationURI` per node). The source
-host's root therefore needs SSH access to the target.
-
-- **Destination:**
-  - Usually another virtdock node.
-  - For hosts you don't want to register in virtdock, choose *Migrate to a host outside
-    virtdock…* in the dialog and enter a libvirt URI such as `qemu+ssh://root@192.0.2.16/system`.
-  - Allowed schemes are `qemu`, `qemu+ssh`, `qemu+libssh(2)`, `qemu+tls` and `qemu+tcp`.
-  - URI parameters that make libvirtd run a program (`command`, `netcat`) are rejected.
-- **Storage:**
-  - Shared storage (NFS, Ceph, iSCSI…).
-  - *Copy storage*: disks are mirrored while the VM runs. The destination needs a storage pool at
-    the same path, and libvirt creates the disk files there.
-  - *Copy changes only*: like *Copy storage*, but only the data above a base image that already
-    exists on the destination is copied.
-- **Shut-off VMs** are migrated offline: only the definition is moved, and their disks are not
-  copied.
-- **Temporary migration:** untick both *keep defined on the destination* and *remove from the
-  source*. The VM then runs on the destination until it shuts down.
-
-A managed (non-P2P) mode, where virtdock coordinates both sides, is planned.
+How migration works, what each node needs and what a VM needs to be able to move, including
+shared storage over NFS: [Migrating VMs between nodes](migration.md).

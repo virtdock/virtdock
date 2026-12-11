@@ -7,8 +7,8 @@ consoles, storage, networking, and VM migration between hosts.
 > [What virtdock runs on your hosts](#what-virtdock-runs-on-your-hosts).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview.dark.svg">
-  <img alt="What runs where: the browser talks to virtdock, which reaches each libvirt host over SSH, TCP or a local socket" src="docs/images/overview.excalidraw.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/dashboard.dark.webp">
+  <img alt="The virtdock dashboard: nodes online, running VMs, CPU and memory across all hosts, charts per node, and the latest logs" src="docs/images/screenshots/dashboard.light.webp">
 </picture>
 
 virtdock is a single Go binary with the web UI built in. It talks to libvirtd on each host over
@@ -27,9 +27,22 @@ itself.
   Secure Boot and TPM.
 - **Images:** upload an ISO or disk image from the browser, or download one from a URL into a
   storage pool. `.xz`, `.gz`, `.bz2` and `.zst` images are decompressed on the fly.
-- **Migration** between hosts, live or offline, with shared or copied storage.
+- **Migration** between hosts: running VMs live, shut-off VMs with or without their disks. It
+  suggests the storage mode from where the disks are and warns about missing ISOs or a full pool.
+- **Hardware inventory** per host: system, BIOS, CPU, memory modules and PCI devices.
 - **Sign-in** with OAuth / OIDC (Keycloak, GitHub, Google…) or the host's own accounts (PAM).
 - Works on phones and tablets; light and dark themes.
+
+## Screenshots
+
+| | |
+|---|---|
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/node.dark.webp"><img alt="A host: CPU, memory, load and memory assigned to VMs, with charts and host details" src="docs/images/screenshots/node.light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/vm.dark.webp"><img alt="A VM: live CPU, memory, disk and network, with system, storage and console details" src="docs/images/screenshots/vm.light.webp"></picture> |
+| **A host** with its live metrics, and how much memory its VMs are given | **A VM** with live metrics, its disks, network and console |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/create.dark.webp"><img alt="The create VM wizard with OS presets for Linux, Windows and BSD" src="docs/images/screenshots/create.light.webp"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshots/migrate.dark.webp"><img alt="The migrate dialog: target host, the disks and where they go, and the suggested storage mode" src="docs/images/screenshots/migrate.light.webp"></picture> |
+| **Create VM** wizard with OS presets | **Migrate** to another host, with or without the disks |
+
+GitHub shows them in light or dark mode, following your own setting.
 
 ## Try it
 
@@ -109,11 +122,11 @@ auth:
 - **Without any sign-in** (`auth.local.mode: none`), everyone who reaches virtdock is an admin
   acting as the OS user running it. It only allows that on a loopback address.
 - **Setting up a new host** (installing Debian, Ubuntu or Fedora and libvirt, the `virtdock`
-  user and its SSH key, bridges, migration): [docs/node-setup.md](docs/node-setup.md).
-- **Host requirements** (SSH keys, sudo for power and firewall, UEFI / TPM packages):
-  [docs/nodes.md](docs/nodes.md).
-- **Images and migration** (how uploads work, migration storage modes):
-  [docs/nodes.md](docs/nodes.md#images-iso-usb-and-disk-images).
+  user and its SSH key, bridges): [docs/node-setup.md](docs/node-setup.md).
+- **Host requirements** (SSH keys, sudo for power and firewall, UEFI / TPM packages) and
+  **images** (how uploads and downloads work): [docs/nodes.md](docs/nodes.md).
+- **Migration** (keys between nodes, CPU and QEMU compatibility, shared storage over NFS):
+  [docs/migration.md](docs/migration.md).
 
 ## Who can do what
 
@@ -175,48 +188,10 @@ virtdock, for the local node):
   **local** node. Manage that host over SSH as a dedicated user, or use
   [root.conf.example](deploy/systemd/virtdock.service.d/root.conf.example).
 
-## Architecture
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture.dark.svg">
-  <img alt="Code architecture: the SvelteKit UI on top of internal/api, internal/node, the hv driver and the transports" src="docs/images/architecture.excalidraw.svg">
-</picture>
-
-How the layers divide the work, from the browser down:
-
-- **`web/`**: a SvelteKit (Svelte 5) single-page app, compiled and embedded in the binary.
-  - `lib/api.ts` is the REST client.
-  - `lib/stores/live` holds the live state, fed by one Server-Sent Events stream.
-- **`internal/api`**: HTTP. It serves the REST API, the SSE stream, and WebSockets for terminals
-  and consoles. Every request passes **`internal/auth`** first.
-- **`internal/node`**: the core. It keeps one connection per host alive, reconnecting with
-  backoff, and samples metrics every `pollInterval`. It also runs long tasks (migration, image
-  downloads) as cancellable jobs. Changes are published on **`internal/events`**.
-- **`internal/hv`**: the driver interface. The real implementation speaks the libvirt RPC
-  protocol in pure Go ([go-libvirt](https://github.com/digitalocean/go-libvirt), no cgo); the
-  mock implementation powers the demo.
-  - **`internal/virt`** converts libvirt XML to the API models and back.
-  - **`internal/hostcfg`** runs commands for what libvirt doesn't manage (firewall, host
-    interfaces).
-- **`internal/transport`**: how a host is reached: SSH, a unix socket, TCP or mock. Over SSH, one
-  connection carries libvirt RPC, shell commands, terminals and the VNC tunnel.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dataflow.dark.svg">
-  <img alt="Data flow: actions go from the browser down to libvirtd; results come back as events over SSE" src="docs/images/dataflow.excalidraw.svg">
-</picture>
-
-Actions and updates travel separately. An action, such as starting a VM, is a POST that goes down
-the stack to libvirtd. The result comes back as a libvirt event that is streamed to **every** open
-browser, so all users see the same state.
-
-The diagrams are `.excalidraw.svg` files with the drawing embedded: open them in
-[excalidraw.com](https://excalidraw.com) or the VS Code Excalidraw extension to edit them.
-Afterwards run `node docs/images/theme.mjs`, which makes them transparent and writes the
-`.dark.svg` variants that GitHub shows in dark mode. The
-API is listed in [docs/api.md](docs/api.md), which also covers plugins.
-
 ## Development
+
+How the code is organised, with diagrams: [docs/architecture.md](docs/architecture.md). The API,
+including plugins: [docs/api.md](docs/api.md).
 
 You need Go, Node and helm. For the container targets, you also need Docker.
 

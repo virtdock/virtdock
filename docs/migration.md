@@ -1,0 +1,263 @@
+# Migrating VMs between nodes
+
+virtdock moves VMs between nodes: running VMs live, and shut-off VMs with or without their
+disks. This page covers how that works, what each node needs, what a VM needs to be able to
+move, and how to set up shared storage over NFS.
+
+- [How migration works](#how-migration-works)
+- [Prepare the nodes](#prepare-the-nodes)
+- [Make sure a VM can move](#make-sure-a-vm-can-move)
+- [Shared storage over NFS](#shared-storage-over-nfs)
+- [Troubleshooting](#troubleshooting)
+
+The commands use the variables from [node setup](node-setup.md#variables-used-in-the-commands),
+plus `PEER`: the other node's address.
+
+## How migration works
+
+Migration is **peer-to-peer**: the source host's libvirtd, running as root, connects to the
+target over SSH itself (`qemu+ssh://<target>/system` by default, or the node's `migrationURI`).
+virtdock starts it and follows its progress, but doesn't relay the data.
+
+- **Destination:**
+  - Usually another virtdock node.
+  - For hosts you don't want to register in virtdock, choose *Migrate to a host outside
+    virtdock…* in the dialog and enter a libvirt URI such as `qemu+ssh://root@192.0.2.16/system`.
+  - Allowed schemes are `qemu`, `qemu+ssh`, `qemu+libssh(2)`, `qemu+tls` and `qemu+tcp`.
+  - URI parameters that make libvirtd run a program (`command`, `netcat`) are rejected.
+- **Storage:** the dialog lists the VM's disks, where they are and whether they fit on the
+  target, and preselects the mode that matches:
+  - *Storage is on a shared location* (NFS, Ceph, iSCSI…): only memory is copied.
+  - *Copy storage*: the disks are copied over the network. The destination needs a storage pool
+    at the same path, and libvirt creates the disk files there.
+  - *Copy changes only*: like *Copy storage*, but only the data above a base image that already
+    exists on the destination is copied.
+
+  Problems it can see beforehand, such as an ISO that only exists on the source or a full pool,
+  are shown in the dialog.
+- **Shut-off VMs:** with shared storage, only the definition moves. With *Copy storage*, virtdock
+  starts the VM paused, migrates it with its disks and turns it off again on the destination: a
+  move with disks, without running the guest. If it was set to start with the host, it still is
+  on the destination.
+- **Temporary migration:** untick both *keep defined on the destination* and *remove from the
+  source*. The VM then runs on the destination until it shuts down.
+
+A managed (non-P2P) mode, where virtdock coordinates both sides, is planned.
+
+## Prepare the nodes
+
+Do this on every node that VMs should move between, after the [node setup](node-setup.md).
+
+The source node's libvirtd runs as root and connects to the target itself, so each node's root
+needs an SSH key that the other nodes accept.
+
+You don't need to allow root logins for this. Let root log in as the other node's `virtdock`
+user, which is in the `libvirt` group:
+
+```sh
+# on every node: create root's key (once) and print it
+sudo test -f /root/.ssh/id_ed25519 || sudo ssh-keygen -t ed25519 -N '' -f /root/.ssh/id_ed25519
+sudo cat /root/.ssh/id_ed25519.pub
+```
+
+This is root's key in `/root/.ssh`, **not** virtdock's key from
+[node setup, step 6](node-setup.md#6-give-virtdock-an-ssh-key) and not the `virtdock`
+user's own: libvirtd runs as root, so that's the key it offers. Its comment is `root@<hostname>`.
+
+Add each node's root key to `~virtdock/.ssh/authorized_keys` on the **other** nodes (append with
+`tee -a`, as in [node setup, step 6](node-setup.md#install-the-public-key-on-the-node)), and
+accept the host keys once from each side. Here one node connects to
+the other directly; virtdock and your computer aren't involved:
+
+```sh
+# on each node, with PEER set to the other node's address (on hv1: PEER=hv2.lan, on hv2: PEER=hv1.lan)
+PEER=hv2.lan
+sudo virsh -c "qemu+ssh://virtdock@$PEER/system" list --all   # answer yes if the fingerprint matches
+```
+
+That's the same connection a migration makes, so a VM list (even an empty one) means this
+direction works. Run it on both nodes: each direction needs its own key. If it asks for
+`virtdock@...'s password`, the peer doesn't have this node's root key; compare
+`sudo ssh-keygen -lf /root/.ssh/id_ed25519.pub` here with `sudo ssh-keygen -lf
+~virtdock/.ssh/authorized_keys` on the peer.
+
+Then tell virtdock to use that user for each node, in the node's settings or the config:
+
+```yaml
+nodes:
+  - name: hv1
+    uri: ssh://virtdock@hv1.lan
+    migrationURI: qemu+ssh://virtdock@hv1.lan/system
+  - name: hv2
+    uri: ssh://virtdock@hv2.lan
+    migrationURI: qemu+ssh://virtdock@hv2.lan/system
+```
+
+Also, on every node:
+
+- **Firewall:** live migration sends the VM's memory directly between the QEMU processes on
+  TCP ports **49152–49215**. Open them on every node that receives VMs:
+  `sudo firewall-cmd --permanent --add-port=49152-49215/tcp && sudo firewall-cmd --reload`.
+  Debian's and Fedora Server's default zone only allows SSH; Fedora Workstation's already allows
+  1025–65535. `sudo firewall-cmd --list-all` shows what the zone of the node's interface allows.
+- **Names:** the nodes must resolve each other's hostnames. If they don't (a host called
+  `fedora` or `debian` usually doesn't), use addresses in `migrationURI`:
+  `qemu+ssh://virtdock@192.168.1.12/system`.
+- **Time:** keep the clocks in sync (`chrony` or `systemd-timesyncd`, on by default on Debian, Ubuntu and
+  Fedora).
+
+## Make sure a VM can move
+
+A VM can move between two nodes when the target can run it as it is. Check these before relying
+on migration between nodes from different years or distributions.
+
+- **CPUs:** a running VM can only move to a node whose CPU offers everything the VM was started
+  with. virtdock creates VMs with `host-passthrough` (the VM sees the host's exact CPU), which
+  only migrates between **identical** CPUs. `host-model` is a bit more forgiving but still
+  follows the source host. For nodes from different generations, give the VMs that should move a
+  **named model** that every node supports. To find one, list the usable models on each node and
+  pick the newest that appears everywhere:
+
+  ```sh
+  # on each node
+  virsh -c qemu:///system domcapabilities | grep "usable='yes'" | sed 's/.*>\(.*\)<.*/\1/'
+  ```
+
+  For example, an Ivy Bridge node (2012) and a Comet Lake node (2020) share `IvyBridge-IBRS`.
+  The settings form can't pick a named model yet; set it in the VM's **XML definition** (VM →
+  Settings) while it's shut off, replacing the `<cpu …>` element with:
+
+  ```xml
+  <cpu mode='custom' match='exact' check='partial'>
+    <model fallback='forbid'>IvyBridge-IBRS</model>
+  </cpu>
+  ```
+
+  The VM loses CPU features newer than that model, which most workloads don't notice. Moving a
+  **shut-off** VM has no CPU requirement: it starts fresh on the new CPU.
+- **QEMU versions and machine types:** each VM is pinned to a machine type, such as
+  `pc-q35-10.0`, which is the newest one of the QEMU on the node that created it. A newer QEMU
+  runs older machine types, but not the other way round. So a VM created on a node with newer
+  QEMU can't run on a node with older QEMU, **even when shut off**. Compare with `virsh -c
+  qemu:///system capabilities | grep -o 'pc-q35-[0-9.]*' | sort -uV | tail -1` on each node.
+  Either create VMs that should move on the node with the oldest QEMU, or lower the VM's
+  `machine='pc-q35-…'` attribute in its XML to a version every node has, while it's shut off
+  (fine for Linux guests; Windows may ask to re-activate).
+- **Networks:** the VM's network must exist on the target under the **same name** (a libvirt
+  network such as `lan`), or the same bridge must exist there (a VM attached directly to
+  `br0`). Define the same libvirt networks on every node; see
+  [The libvirt network](node-setup.md#the-libvirt-network) in the node setup.
+- **Storage:** with shared storage (NFS, Ceph…), mount it at the same path on every node (see
+  [Shared storage over NFS](#shared-storage-over-nfs)). Without it, use *Copy storage*; the
+  target needs a pool at the same path
+  ([node setup, step 4](node-setup.md#4-create-a-default-network-and-storage-pool) does that for
+  `/var/lib/libvirt/images`).
+
+## Shared storage over NFS
+
+With the VM disks on an NFS share that every node mounts, a live migration only copies memory,
+and a VM can be started on another node if its own node is down. The NAS then holds every disk
+on it, so it becomes the one machine they all depend on.
+
+The part that usually goes wrong is permissions. When a VM starts, libvirt checks the disk and
+hands it to the QEMU user, and that user differs per distribution: `libvirt-qemu` (uid 64055) on
+Debian and Ubuntu, `qemu` (uid 107) on Fedora. The NAS has never heard of either. So the share
+must:
+
+- let **root** on the nodes act as root (no root squash), so libvirt can change a disk's owner;
+- use **NFSv3**, which sends plain user ids. With NFSv4 the NAS may refuse an owner it doesn't
+  know, and the VM fails with `Cannot access storage file ... (as uid:64055, gid:64055):
+  Permission denied`;
+- let **any user** read and write, because the NAS's own permission rules can block the QEMU
+  user even when the files look like `rwxrwxrwx`.
+
+Restrict the export to the nodes' addresses: anyone root on a node is root on this share.
+
+**1. Export the share from the NAS.**
+
+<details>
+<summary>Synology DSM</summary>
+
+1. **Control Panel → Shared Folder → Create**. Untick **Enable Recycle Bin** (it would show up as
+   a `#recycle` volume in the pool).
+2. **Edit → NFS Permissions → Create**, once per node address: Privilege **Read/Write**, Squash
+   **No mapping**, Security **sys**; tick *asynchronous*, *non-privileged ports* and *access
+   mounted subfolders*. "Map root to admin" or "Map all users to admin" don't work: libvirt can
+   then create a file but not set its owner (`Operation not permitted`).
+3. Give **Everyone** read and write. In **File Station**: right-click the folder → **Properties
+   → Permission → Create** → Everyone, Allow, Read & Write, for this folder, child folders and
+   files; then tick *Apply to this folder, sub-folders and files*. Or over SSH on the NAS
+   (Control Panel → Terminal & SNMP → Enable SSH service):
+
+   ```sh
+   sudo synoacltool -add /volume1/virtdock 'everyone:*:allow:rwxpdDaARWcCo:fd--'
+   sudo synoacltool -get /volume1/virtdock     # should list an "everyone" line
+   ```
+
+</details>
+
+<details>
+<summary>A Linux NFS server</summary>
+
+```sh
+# /etc/exports, one line; then: sudo exportfs -ra
+/srv/virtdock  192.168.1.11(rw,sync,no_root_squash,no_subtree_check) 192.168.1.12(rw,sync,no_root_squash,no_subtree_check)
+```
+
+```sh
+sudo chmod 1777 /srv/virtdock
+```
+
+</details>
+
+**2. Install the NFS client on every node.**
+
+<details>
+<summary>Debian / Ubuntu</summary>
+
+```sh
+sudo apt install nfs-common
+```
+
+</details>
+
+<details>
+<summary>Fedora</summary>
+
+```sh
+sudo dnf install nfs-utils
+sudo setsebool -P virt_use_nfs 1     # lets SELinux allow QEMU to use disks on NFS
+```
+
+</details>
+
+**3. Create the pool in virtdock**, on each node: **Storage → Create pool → Network file system
+(NFS)**. Use the **same name and mount point** on every node (for example `nas` and `/mnt/nas`):
+a VM's disk path, like `/mnt/nas/vm1.qcow2`, must exist on the node it moves to. Keep **NFS
+version** at **NFSv3**.
+
+**4. Check it on each node**, as the QEMU user (`libvirt-qemu` on Debian/Ubuntu, `qemu` on
+Fedora):
+
+```sh
+QEMU_USER=libvirt-qemu     # qemu on Fedora
+mount | grep /mnt/nas      # should say vers=3
+sudo -u "$QEMU_USER" ls -ln /mnt/nas/ && echo LIST-OK
+sudo -u "$QEMU_USER" touch /mnt/nas/qemu-test && echo WRITE-OK; sudo rm -f /mnt/nas/qemu-test
+sudo touch /mnt/nas/x && sudo chown "$QEMU_USER" /mnt/nas/x && echo CHOWN-OK; sudo rm -f /mnt/nas/x
+```
+
+All three must print OK. In the migrate dialog virtdock then sees that the disks are on shared
+storage and suggests *storage is on a shared location*.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| ------- | ------------- |
+| The test in [Prepare the nodes](#prepare-the-nodes) asks for `virtdock@...'s password` | The peer doesn't accept this node's **root** key; the `virtdock` user's or virtdock's key doesn't count here. Compare fingerprints as described there. |
+| Migration: `Network not found: no network with matching name 'lan'` | The target doesn't have the VM's libvirt network. Define it there with the same name ([node setup, step 8](node-setup.md#the-libvirt-network)). |
+| Migration or start on another node: `Emulator ... does not support machine type 'pc-q35-…'` | The VM was created on a node with newer QEMU. Lower its machine type, or create it on the node with the oldest QEMU ([QEMU versions and machine types](#make-sure-a-vm-can-move)). |
+| Live migration: `guest CPU doesn't match specification: missing features` or `the CPU is incompatible with host CPU` | The nodes have different CPUs and the VM uses `host-passthrough` or `host-model`. Give it a named CPU model both nodes support ([CPUs](#make-sure-a-vm-can-move)), or move it shut off. |
+| `ls /mnt/nas` says `Permission denied` on one node only, and `mount \| grep /mnt/nas` shows nothing | The share isn't mounted there; you're looking at the empty local folder. Often a typo in the pool's mount point (`virsh -c qemu:///system pool-dumpxml nas \| grep path`). Remove the pool and create it again with the same mount point as on the other nodes. |
+| VM won't start: `Cannot access storage file '/mnt/...' (as uid:64055, ...): Permission denied` | The disk is on NFS and the QEMU user can't read it. Check the share as in [Shared storage over NFS](#shared-storage-over-nfs) step 4: `ls` denied means the NAS's permissions block unknown users (give Everyone read/write); a failed `chown` means root squash or NFSv4 (use No mapping and NFSv3). |
+| Upload or new disk on NFS: `Failed to create file ...: Operation not permitted` | The NAS maps root to another user ("Map root to admin"), so libvirt can't set the file's owner. Use **No mapping**. |
