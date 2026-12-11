@@ -47,7 +47,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *Server) changed(r *http.Request, n *node.Node, domain, msg string) {
 	s.bus.Log("info", n.ID(), "virtdock", fmt.Sprintf("%s: %s", userName(r), msg))
 	s.bus.Publish("domain", map[string]string{"node": n.ID(), "name": domain})
-	n.Refresh()
+	n.ConfigChanged(domain)
 }
 
 func (s *Server) failed(w http.ResponseWriter, n *node.Node, what string, err error) {
@@ -104,10 +104,12 @@ type domainResponse struct {
 	virt.DomainDetail
 	// Next is the persistent definition when it differs from the running
 	// VM (applied on the next full shutdown + start).
-	Next      *virt.DomainDetail `json:"next,omitempty"`
-	CPUPct    float64            `json:"cpuPercent"`
-	Snapshots int                `json:"snapshots"`
-	Node      string             `json:"node"`
+	Next *virt.DomainDetail `json:"next,omitempty"`
+	// PendingChanges says in words what the next shutdown and start changes.
+	PendingChanges []string `json:"pendingChanges,omitempty"`
+	CPUPct         float64  `json:"cpuPercent"`
+	Snapshots      int      `json:"snapshots"`
+	Node           string   `json:"node"`
 }
 
 func running(state string) bool {
@@ -139,7 +141,10 @@ func (s *Server) handleDomainDetail(w http.ResponseWriter, r *http.Request, ctx 
 		if err == nil {
 			resp.Title, resp.Description = inact.Title, inact.Description
 		}
-		if err == nil && virt.NeedsRestart(live, inact) {
+		if err == nil {
+			resp.PendingChanges = virt.PendingChanges(live, inact)
+		}
+		if len(resp.PendingChanges) > 0 {
 			resp.PendingRestart = true
 			next := virt.Detail(inact)
 			resp.Next = &next
@@ -211,8 +216,18 @@ func (s *Server) handleDomainDefineXML(w http.ResponseWriter, r *http.Request, c
 		s.failed(w, n, "define "+name, err)
 		return
 	}
-	s.changed(r, n, name, "edited the XML of "+name)
-	w.WriteHeader(http.StatusNoContent)
+	pending := false
+	if dom, ok := n.Domain(name); ok && running(dom.State) {
+		live, err1 := s.loadDomain(ctx, x, name, false)
+		inact, err2 := s.loadDomain(ctx, x, name, true)
+		pending = err1 == nil && err2 == nil && virt.NeedsRestart(live, inact)
+	}
+	msg := "edited the XML of " + name
+	if pending {
+		msg += " (takes effect after restart)"
+	}
+	s.changed(r, n, name, msg)
+	writeJSON(w, http.StatusOK, map[string]bool{"pendingRestart": pending})
 }
 
 func (s *Server) handleDomainSettings(w http.ResponseWriter, r *http.Request, ctx context.Context, n *node.Node, x hv.ExtDriver) {

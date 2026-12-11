@@ -392,34 +392,117 @@ func hostdevView(x libvirtxml.DomainHostdev) (Hostdev, bool) {
 	return Hostdev{}, false
 }
 
-// configSignature summarises what a restart would change.
-func configSignature(d *libvirtxml.Domain) string {
-	v := Detail(d)
-	var parts []string
-	parts = append(parts, fmt.Sprint(v.MaxVCPUs, v.MaxMemBytes, v.CPUMode, v.Firmware, v.SharedMemory))
-	for _, x := range v.Disks {
-		if x.Device == "cdrom" {
-			continue // media changes apply live
+// PendingChanges lists, in words, what the next full shutdown and start
+// would change: the differences between the running VM (live) and its saved
+// definition (inactive). It only compares settings that a running VM can't
+// pick up, so runtime details (addresses, ports, CD media) never count.
+func PendingChanges(live, inactive *libvirtxml.Domain) []string {
+	a, b := Detail(live), Detail(inactive)
+	var out []string
+	val := func(what string, now, next any) {
+		if now != next {
+			out = append(out, fmt.Sprintf("%s: %v → %v", what, orNone(now), orNone(next)))
 		}
-		parts = append(parts, "d:"+x.Target+x.Source)
 	}
-	for _, x := range v.Interfaces {
-		parts = append(parts, "i:"+x.MAC+x.Source+x.Model)
+	val("Machine type", a.Machine, b.Machine)
+	val("Firmware", a.Firmware, b.Firmware)
+	val("Secure Boot", onOff(a.SecureBoot), onOff(b.SecureBoot))
+	val("Max. CPUs", a.MaxVCPUs, b.MaxVCPUs)
+	val("CPU mode", a.CPUMode, b.CPUMode)
+	val("Max. memory", gib(a.MaxMemBytes), gib(b.MaxMemBytes))
+	val("Shared memory", onOff(a.SharedMemory), onOff(b.SharedMemory))
+	val("Boot order", strings.Join(a.BootOrder, ", "), strings.Join(b.BootOrder, ", "))
+	val("Video", a.Video, b.Video)
+	val("TPM", a.TPM, b.TPM)
+
+	var disks [2][]string
+	for i, v := range []DomainDetail{a, b} {
+		for _, x := range v.Disks {
+			if x.Device != "cdrom" { // media changes apply live
+				disks[i] = append(disks[i], x.Target+" "+x.Source)
+			}
+		}
 	}
-	for _, x := range v.Filesystems {
-		parts = append(parts, "f:"+x.Target+x.Source)
+	out = append(out, listChanges("Disk", disks[0], disks[1])...)
+	var nics [2][]string
+	for i, v := range []DomainDetail{a, b} {
+		for _, x := range v.Interfaces {
+			nics[i] = append(nics[i], strings.TrimSpace(x.MAC+" "+x.Source+" "+x.Model))
+		}
 	}
-	for _, x := range v.Hostdevs {
-		parts = append(parts, "h:"+x.ID)
+	out = append(out, listChanges("Network interface", nics[0], nics[1])...)
+	var fss [2][]string
+	for i, v := range []DomainDetail{a, b} {
+		for _, x := range v.Filesystems {
+			fss[i] = append(fss[i], x.Target+" "+x.Source)
+		}
 	}
-	for _, x := range v.Graphics {
-		parts = append(parts, "g:"+x.Type)
+	out = append(out, listChanges("Shared folder", fss[0], fss[1])...)
+	var hds [2][]string
+	for i, v := range []DomainDetail{a, b} {
+		for _, x := range v.Hostdevs {
+			hds[i] = append(hds[i], x.ID)
+		}
 	}
-	slices.Sort(parts)
-	return strings.Join(parts, "|")
+	out = append(out, listChanges("Host device", hds[0], hds[1])...)
+	var gfx [2][]string
+	for i, v := range []DomainDetail{a, b} {
+		for _, x := range v.Graphics {
+			gfx[i] = append(gfx[i], x.Type)
+		}
+	}
+	out = append(out, listChanges("Display", gfx[0], gfx[1])...)
+	return out
 }
 
-// NeedsRestart compares the live and the persistent definition.
+// NeedsRestart reports whether the saved definition differs from the
+// running VM in a way only a full shutdown and start applies.
 func NeedsRestart(live, inactive *libvirtxml.Domain) bool {
-	return configSignature(live) != configSignature(inactive)
+	return len(PendingChanges(live, inactive)) > 0
+}
+
+// listChanges reports items only in now ("removed") or only in next
+// ("added"). An item is "<key> <rest>"; the same key on both sides with a
+// different rest is "changed".
+func listChanges(what string, now, next []string) []string {
+	key := func(s string) string { k, _, _ := strings.Cut(s, " "); return k }
+	var out []string
+	for _, x := range now {
+		if slices.Contains(next, x) {
+			continue
+		}
+		if i := slices.IndexFunc(next, func(y string) bool { return key(y) == key(x) }); i >= 0 && key(x) != "" {
+			out = append(out, fmt.Sprintf("%s %s: %s → %s", what, key(x), orNone(strings.TrimSpace(strings.TrimPrefix(x, key(x)))), orNone(strings.TrimSpace(strings.TrimPrefix(next[i], key(x))))))
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s removed", what, strings.TrimSpace(x)))
+	}
+	for _, y := range next {
+		if slices.Contains(now, y) || slices.ContainsFunc(now, func(x string) bool { return key(x) == key(y) && key(y) != "" }) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s %s added", what, strings.TrimSpace(y)))
+	}
+	return out
+}
+
+func orNone(v any) any {
+	if v == "" {
+		return "none"
+	}
+	return v
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+func gib(b uint64) string {
+	if b%(1<<30) == 0 {
+		return fmt.Sprintf("%d GiB", b>>30)
+	}
+	return fmt.Sprintf("%d MiB", b>>20)
 }

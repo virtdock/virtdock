@@ -104,6 +104,10 @@ type Node struct {
 	noProc  bool
 	vmHist  map[string][]VMPoint
 	vmPrev  map[string]vmPrev
+	// pending caches the restart-needed check per VM UUID; recheck holds VM
+	// names whose saved definition may have changed (checkPending).
+	pending map[string]pendingCheck
+	recheck map[string]bool
 }
 
 type sample struct {
@@ -299,7 +303,7 @@ func (n *Node) session(ctx context.Context) error {
 		go func() {
 			for ev := range evs {
 				n.bus.Log("info", n.cfg.ID, "libvirt", fmt.Sprintf("VM %s %s", ev.Domain, ev.Type))
-				n.Refresh()
+				n.ConfigChanged(ev.Domain)
 			}
 		}()
 	} else {
@@ -339,6 +343,7 @@ func (n *Node) pollOnce(ctx context.Context, drv hv.Driver) error {
 		return err
 	}
 	n.pollVMStats(ctx, drv, doms)
+	n.checkPending(ctx, drv, doms)
 	cur := &sample{at: time.Now(), hs: hs}
 
 	var proc *procStats

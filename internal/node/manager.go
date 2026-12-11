@@ -407,6 +407,7 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		}
 		if dst != nil {
 			opts.DestSecModels = dst.secModels(ctx)
+			opts.DestFirmware = dst.firmware
 		}
 		err := drv.Migrate(ctx, domain, opts)
 		if err == nil && dst != nil {
@@ -444,6 +445,28 @@ func (n *Node) secModels(ctx context.Context) []string {
 		return nil
 	}
 	return models
+}
+
+// firmware returns the firmware images the node offers for a machine, or nil
+// if unknown (hv.MigrateOptions.DestFirmware).
+func (n *Node) firmware(ctx context.Context, arch, machine string) []string {
+	drv, err := n.driver()
+	if err != nil {
+		return nil
+	}
+	ext, err := hv.Ext(drv)
+	if err != nil {
+		return nil
+	}
+	caps, err := ext.DomainCapabilities(ctx, arch, machine, "kvm")
+	if err != nil {
+		return nil
+	}
+	paths, err := hv.FirmwarePaths(caps)
+	if err != nil {
+		return nil
+	}
+	return paths
 }
 
 // afterMigrate finishes a migration on the target node: a VM moved cold

@@ -102,6 +102,7 @@
 			<a class="vm-name" href="/nodes/{encodeURIComponent(r.node.id)}/vms/{encodeURIComponent(r.dom.name)}">{r.dom.name}</a>
 			{#if r.dom.autostart}<span class="badge" title="Starts with the host">autostart</span>{/if}
 			{#if !r.dom.persistent}<span class="badge" title="Disappears when shut off">transient</span>{/if}
+			{#if r.dom.pendingRestart}<span class="badge warn" title="Saved settings differ from the running VM. They take effect after the VM is shut down and started again.">restart needed</span>{/if}
 		{:else if c.key === 'node'}
 			<a href="/nodes/{r.node.id}">{r.node.name}</a>
 		{:else if c.key === 'state'}

@@ -1,6 +1,8 @@
 package hv
 
 import (
+	"libvirt.org/go/libvirtxml"
+
 	"context"
 	"fmt"
 	"hash/fnv"
@@ -183,8 +185,38 @@ func (m *mockDriver) DomainAction(_ context.Context, name, action string) error 
 		return fmt.Errorf("domain is %s, expected %s", d.State, want.from)
 	}
 	d.State = want.to
+	if want.to == "shutoff" || action == "start" {
+		// The next run uses the saved definition.
+		mockMu.Lock()
+		if x := mockDomState[d]; x != nil && x.running != "" {
+			x.running = ""
+			applyMockSizes(d, x.xml)
+		}
+		mockMu.Unlock()
+	}
 	h.emit(name, want.event)
 	return nil
+}
+
+// applyMockSizes copies vCPUs and memory of a definition to the list entry.
+func applyMockSizes(d *mockDomain, doc string) {
+	dd := &libvirtxml.Domain{}
+	if dd.Unmarshal(doc) != nil {
+		return
+	}
+	if dd.VCPU != nil {
+		d.VCPUs = int(dd.VCPU.Value)
+		if dd.VCPU.Current > 0 {
+			d.VCPUs = int(dd.VCPU.Current)
+		}
+	}
+	if dd.Memory != nil {
+		d.MaxMemoryBytes = uint64(dd.Memory.Value) << 10
+		d.MemoryBytes = d.MaxMemoryBytes
+	}
+	if dd.CurrentMemory != nil {
+		d.MemoryBytes = uint64(dd.CurrentMemory.Value) << 10
+	}
 }
 
 func (m *mockDriver) Migrate(ctx context.Context, name string, opts MigrateOptions) error {

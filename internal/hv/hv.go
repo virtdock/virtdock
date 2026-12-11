@@ -42,6 +42,10 @@ type Domain struct {
 	CPUPercent     float64 `json:"cpuPercent"`
 	Persistent     bool    `json:"persistent"`
 	Autostart      bool    `json:"autostart"`
+	// PendingRestart is set by the node when the saved definition of a
+	// running VM differs from what runs: the changes apply after a full
+	// shutdown and start.
+	PendingRestart bool `json:"pendingRestart,omitempty"`
 }
 
 type Event struct {
@@ -55,7 +59,12 @@ type MigrateOptions struct {
 	// set, security labels of other drivers are left out of the XML sent
 	// along, so e.g. an AppArmor host can migrate to an SELinux host. Nil
 	// means unknown: the XML goes as it is.
-	DestSecModels  []string
+	DestSecModels []string
+	// DestFirmware returns the firmware images the target offers for an
+	// architecture and machine type (FirmwarePaths), or nil if unknown. When
+	// the target lacks the VM's firmware, the XML sent along leaves the
+	// paths out so the target uses its own (AdaptFirmware).
+	DestFirmware   func(ctx context.Context, arch, machine string) []string
 	Live           bool
 	Persistent     bool
 	UndefineSource bool

@@ -67,6 +67,8 @@ export interface Domain {
 	cpuPercent: number;
 	persistent: boolean;
 	autostart: boolean;
+	/** Saved settings differ from the running VM; they apply after shutdown + start. */
+	pendingRestart?: boolean;
 }
 
 export interface LogEntry {
@@ -482,6 +484,8 @@ export interface VMConfig {
 }
 export interface VMDetail extends VMConfig {
 	next?: VMConfig;
+	/** What the next shutdown + start changes, in words. */
+	pendingChanges?: string[];
 	cpuPercent: number;
 	snapshots: number;
 	node: string;
@@ -724,7 +728,7 @@ export const vmApi = {
 		if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? res.statusText);
 		return res.text();
 	},
-	defineXML: (id: string, vm: string, xml: string) => request<void>('PUT', `${vmPath(id, vm)}/xml`, { xml }),
+	defineXML: (id: string, vm: string, xml: string) => request<Pending>('PUT', `${vmPath(id, vm)}/xml`, { xml }),
 	settings: (id: string, vm: string, s: Settings) => request<void>('PATCH', vmPath(id, vm), s),
 	remove: (id: string, vm: string, storage: boolean) =>
 		request<{ warnings?: string[] } | undefined>('DELETE', `${vmPath(id, vm)}?storage=${storage}`),

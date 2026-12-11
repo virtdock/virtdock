@@ -1,0 +1,14 @@
+{
+	"plugins": [
+		{
+			"source": "github.com/virtdock/maintenance",
+			"name": "Updates & maintenance",
+			"description": "See pending updates on every node, and update and reboot nodes one by one while their VMs move to other nodes."
+		},
+		{
+			"source": "github.com/virtdock/alerts",
+			"name": "Alerts",
+			"description": "Get told when a node goes down, memory or disks fill up, a storage pool is lost, a VM crashes or a task fails: by ntfy, email, Slack, Discord, Telegram or webhook."
+		}
+	]
+}

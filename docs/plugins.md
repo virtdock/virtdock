@@ -13,6 +13,7 @@ Official plugins:
 | Plugin | What it does |
 | --- | --- |
 | [Updates & maintenance](https://github.com/virtdock/maintenance) | Pending OS updates per node; rolling maintenance that migrates VMs away, updates, reboots and brings them back |
+| [Alerts](https://github.com/virtdock/alerts) | Notifications when nodes go down, memory, disks or storage pools fill up, VMs crash or tasks fail; ntfy, email, Slack, Discord, Telegram or webhook |
 
 ## Using plugins
 
@@ -20,6 +21,10 @@ Admins manage plugins under **Settings → Plugins**:
 
 - **Add plugin** offers the official plugins and any from the config's
   `plugins.catalog`, or takes a GitHub repository (`owner/repo` or its URL).
+  The official list is [plugins/catalog.json](../plugins/catalog.json),
+  read from GitHub (at most once an hour), so new plugins appear without
+  updating virtdock. Without internet access the list built into virtdock
+  is used.
   virtdock downloads the latest release for its OS and CPU, checks it
   against the release's `checksums.txt`, and starts it.
 - **Check for updates** asks GitHub for newer releases (virtdock also checks
@@ -41,6 +46,8 @@ plugins:
   allowedSources:               # where plugins may be installed from
     - github.com/virtdock/*     # the default
     # - github.com/me/my-plugin
+  # catalogURL: none            # official plugin list (default: plugins/catalog.json
+                                # in virtdock's GitHub repo; "none": built-in list only)
   catalog:                      # extra suggestions in "Add plugin"
     - source: github.com/me/my-plugin
       name: My plugin

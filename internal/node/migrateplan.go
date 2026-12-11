@@ -1,10 +1,14 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 
 	"libvirt.org/go/libvirtxml"
 
@@ -275,5 +279,89 @@ func (m *Manager) MigratePlan(ctx context.Context, srcID, domain, targetID strin
 	if err != nil {
 		return MigratePlan{}, err
 	}
-	return planMigration(ctx, se, de, x)
+	plan, err := planMigration(ctx, se, de, x)
+	if err != nil {
+		return plan, err
+	}
+	plan.Issues = append(plan.Issues, platformIssues(ctx, de, dst.cfg.Name, x)...)
+	return plan, nil
+}
+
+// platformTarget is the part of hv.ExtDriver platformIssues reads.
+type platformTarget interface {
+	Capabilities(ctx context.Context) (string, error)
+	DomainCapabilities(ctx context.Context, arch, machine, virtType string) (string, error)
+}
+
+// platformIssues checks that the target's QEMU can run the VM's machine
+// type, and has its firmware (or can choose its own).
+func platformIssues(ctx context.Context, dst platformTarget, dstName, domXML string) []PlanIssue {
+	info, err := hv.DomainOS(domXML)
+	if err != nil || info.Arch == "" {
+		return nil
+	}
+	var issues []PlanIssue
+	if caps, err := dst.Capabilities(ctx); err == nil && info.Machine != "" {
+		if machines, err := hv.Machines(caps, info.Arch); err == nil && len(machines) > 0 && !slices.Contains(machines, info.Machine) {
+			msg := fmt.Sprintf("The VM's machine type %s is newer than %s's QEMU supports, so it can't run there.", info.Machine, dstName)
+			if best := newestLike(machines, info.Machine); best != "" {
+				msg += fmt.Sprintf(" Shut the VM down, change its machine type to %s (the newest both nodes have), and start it again; or update QEMU on %s.", best, dstName)
+			} else {
+				msg += fmt.Sprintf(" Update QEMU on %s.", dstName)
+			}
+			issues = append(issues, PlanIssue{Level: "error", Msg: msg})
+			return issues // the firmware check needs the machine type
+		}
+	}
+	if info.Loader != "" && !info.AutoFirmware {
+		if dc, err := dst.DomainCapabilities(ctx, info.Arch, info.Machine, "kvm"); err == nil {
+			if paths, err := hv.FirmwarePaths(dc); err == nil && len(paths) > 0 && !slices.Contains(paths, info.Loader) {
+				issues = append(issues, PlanIssue{Level: "warn", Msg: fmt.Sprintf(
+					"The VM's firmware %s may not exist on %s, and it was chosen by hand, so virtdock can't swap in %s's own. If the migration fails, put the same file on %s, or set the VM's firmware to automatic (UEFI).",
+					info.Loader, dstName, dstName, dstName)})
+			}
+		}
+	}
+	return issues
+}
+
+// newestLike returns the newest versioned machine type of the same family as
+// want ("pc-q35-11.1" → the highest "pc-q35-X.Y" in have).
+func newestLike(have []string, want string) string {
+	i := strings.LastIndex(want, "-")
+	if i < 0 {
+		return ""
+	}
+	prefix := want[:i+1]
+	best := ""
+	for _, m := range have {
+		v, ok := strings.CutPrefix(m, prefix)
+		if !ok || !machineVersionRe.MatchString(v) {
+			continue
+		}
+		if best == "" || compareVersions(v, strings.TrimPrefix(best, prefix)) > 0 {
+			best = m
+		}
+	}
+	return best
+}
+
+var machineVersionRe = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
+
+// compareVersions compares dotted numbers: "10.2" < "11.0".
+func compareVersions(a, b string) int {
+	as, bs := strings.Split(a, "."), strings.Split(b, ".")
+	for i := range max(len(as), len(bs)) {
+		var x, y int
+		if i < len(as) {
+			x, _ = strconv.Atoi(as[i])
+		}
+		if i < len(bs) {
+			y, _ = strconv.Atoi(bs[i])
+		}
+		if x != y {
+			return cmp.Compare(x, y)
+		}
+	}
+	return 0
 }

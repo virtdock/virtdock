@@ -3,6 +3,7 @@ package hv
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -48,7 +49,10 @@ type mockExt struct {
 
 // per-domain extended state lives beside the simulated Domain.
 type mockDomExt struct {
-	xml                        string
+	xml string
+	// running is the definition of the running VM when it differs from
+	// the saved one (xml); "" means they are the same.
+	running                    string
 	snaps                      []mockSnap
 	current                    string
 	blkRd, blkWr, netRx, netTx uint64
@@ -189,20 +193,24 @@ func (m *mockDriver) NodeDevices(context.Context) ([]string, error) {
 	}, nil
 }
 
-func (m *mockDriver) DomainXML(_ context.Context, name string, _ bool) (string, error) {
+func (m *mockDriver) DomainXML(_ context.Context, name string, inactive bool) (string, error) {
 	m.h.mu.Lock()
 	defer m.h.mu.Unlock()
 	d, x, err := m.dom(name)
 	if err != nil {
 		return "", err
 	}
-	if d.State != "running" && d.State != "paused" {
+	if inactive || (d.State != "running" && d.State != "paused") {
 		return x.xml, nil
+	}
+	cur := x.xml
+	if x.running != "" {
+		cur = x.running
 	}
 	// Live XML: add the runtime bits the UI reads (agent state, port).
 	dd := &libvirtxml.Domain{}
-	if err := dd.Unmarshal(x.xml); err != nil {
-		return x.xml, nil
+	if err := dd.Unmarshal(cur); err != nil {
+		return cur, nil
 	}
 	id := 1 + int(fnv32(name)%90)
 	dd.ID = &id
@@ -266,28 +274,41 @@ func (m *mockDriver) DefineDomain(_ context.Context, x string) error {
 			}
 		}
 	}
-	if dd.VCPU != nil {
-		d.VCPUs = int(dd.VCPU.Value)
-		if dd.VCPU.Current > 0 {
-			d.VCPUs = int(dd.VCPU.Current)
+	// A running VM keeps what it runs with; the new definition applies at
+	// the next start (like libvirt).
+	running := d.State == "running" || d.State == "paused"
+	if !running {
+		if dd.VCPU != nil {
+			d.VCPUs = int(dd.VCPU.Value)
+			if dd.VCPU.Current > 0 {
+				d.VCPUs = int(dd.VCPU.Current)
+			}
 		}
-	}
-	if dd.Memory != nil {
-		d.MaxMemoryBytes = uint64(dd.Memory.Value) << 10
-		d.MemoryBytes = d.MaxMemoryBytes
-	}
-	if dd.CurrentMemory != nil {
-		d.MemoryBytes = uint64(dd.CurrentMemory.Value) << 10
+		if dd.Memory != nil {
+			d.MaxMemoryBytes = uint64(dd.Memory.Value) << 10
+			d.MemoryBytes = d.MaxMemoryBytes
+		}
+		if dd.CurrentMemory != nil {
+			d.MemoryBytes = uint64(dd.CurrentMemory.Value) << 10
+		}
 	}
 	s, err := dd.Marshal()
 	if err != nil {
 		return err
 	}
 	mockMu.Lock()
-	if mockDomState[d] == nil {
-		mockDomState[d] = &mockDomExt{}
+	st := mockDomState[d]
+	if st == nil {
+		st = &mockDomExt{}
+		mockDomState[d] = st
 	}
-	mockDomState[d].xml = s
+	if running && st.running == "" {
+		st.running = st.xml
+	}
+	st.xml = s
+	if st.running == s {
+		st.running = ""
+	}
 	mockMu.Unlock()
 	h.emit(dd.Name, "defined")
 	return nil
@@ -419,18 +440,50 @@ func (m *mockDriver) InterfaceAddresses(_ context.Context, name string) ([]IfAdd
 	return out, nil
 }
 
-// ModifyDevice applies attach/detach/update to the stored definition.
+// ModifyDevice applies attach/detach/update to the running VM (Live), the
+// saved definition (Config) or both, like libvirt; neither flag means the
+// running VM if it runs, else the definition.
 func (m *mockDriver) ModifyDevice(_ context.Context, name string, op DeviceOp) error {
 	h := m.h
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	_, x, err := m.dom(name)
+	d, x, err := m.dom(name)
 	if err != nil {
 		return err
 	}
+	running := d.State == "running" || d.State == "paused"
+	live, cfg := op.Live, op.Config
+	if !live && !cfg {
+		live, cfg = running, !running
+	}
+	if live && !running {
+		return errors.New("domain is not running")
+	}
+	cur, saved := x.running, x.xml
+	if cur == "" {
+		cur = x.xml
+	}
+	if live {
+		if cur, err = modifyDoc(cur, name, op); err != nil {
+			return err
+		}
+	}
+	if cfg {
+		if saved, err = modifyDoc(saved, name, op); err != nil {
+			return err
+		}
+	}
+	x.xml, x.running = saved, ""
+	if running && cur != saved {
+		x.running = cur
+	}
+	return nil
+}
+
+func modifyDoc(doc, name string, op DeviceOp) (string, error) {
 	dd := &libvirtxml.Domain{}
-	if err := dd.Unmarshal(x.xml); err != nil {
-		return err
+	if err := dd.Unmarshal(doc); err != nil {
+		return "", err
 	}
 	if dd.Devices == nil {
 		dd.Devices = &libvirtxml.DomainDeviceList{}
@@ -438,24 +491,24 @@ func (m *mockDriver) ModifyDevice(_ context.Context, name string, op DeviceOp) e
 	dev := dd.Devices
 	var probe struct{ XMLName xml.Name }
 	if err := xml.Unmarshal([]byte(op.XML), &probe); err != nil {
-		return fmt.Errorf("invalid device xml: %w", err)
+		return "", fmt.Errorf("invalid device xml: %w", err)
 	}
 	switch probe.XMLName.Local {
 	case "disk":
 		var v libvirtxml.DomainDisk
 		if err := v.Unmarshal(op.XML); err != nil {
-			return err
+			return "", err
 		}
 		i := slices.IndexFunc(dev.Disks, func(o libvirtxml.DomainDisk) bool {
 			return o.Target != nil && v.Target != nil && o.Target.Dev == v.Target.Dev
 		})
 		if err := applyOp(&dev.Disks, i, v, op.Op, "disk"); err != nil {
-			return err
+			return "", err
 		}
 	case "interface":
 		var v libvirtxml.DomainInterface
 		if err := v.Unmarshal(op.XML); err != nil {
-			return err
+			return "", err
 		}
 		if v.MAC == nil && op.Op == "attach" {
 			v.MAC = &libvirtxml.DomainInterfaceMAC{Address: mockMAC(fmt.Sprint(name, time.Now().UnixNano()))}
@@ -464,38 +517,33 @@ func (m *mockDriver) ModifyDevice(_ context.Context, name string, op DeviceOp) e
 			return o.MAC != nil && v.MAC != nil && strings.EqualFold(o.MAC.Address, v.MAC.Address)
 		})
 		if err := applyOp(&dev.Interfaces, i, v, op.Op, "interface"); err != nil {
-			return err
+			return "", err
 		}
 	case "filesystem":
 		var v libvirtxml.DomainFilesystem
 		if err := v.Unmarshal(op.XML); err != nil {
-			return err
+			return "", err
 		}
 		i := slices.IndexFunc(dev.Filesystems, func(o libvirtxml.DomainFilesystem) bool {
 			return o.Target != nil && v.Target != nil && o.Target.Dir == v.Target.Dir
 		})
 		if err := applyOp(&dev.Filesystems, i, v, op.Op, "filesystem"); err != nil {
-			return err
+			return "", err
 		}
 	case "hostdev":
 		var v libvirtxml.DomainHostdev
 		if err := v.Unmarshal(op.XML); err != nil {
-			return err
+			return "", err
 		}
 		key := func(o libvirtxml.DomainHostdev) string { s, _ := o.Marshal(); return s }
 		i := slices.IndexFunc(dev.Hostdevs, func(o libvirtxml.DomainHostdev) bool { return key(o) == key(v) })
 		if err := applyOp(&dev.Hostdevs, i, v, op.Op, "host device"); err != nil {
-			return err
+			return "", err
 		}
 	default:
-		return fmt.Errorf("mock: unsupported device <%s>", probe.XMLName.Local)
+		return "", fmt.Errorf("mock: unsupported device <%s>", probe.XMLName.Local)
 	}
-	s, err := dd.Marshal()
-	if err != nil {
-		return err
-	}
-	x.xml = s
-	return nil
+	return dd.Marshal()
 }
 
 func applyOp[T any](list *[]T, i int, v T, op, what string) error {

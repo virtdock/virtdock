@@ -153,6 +153,7 @@
 				{#if vm.osName || vm.osinfo}<span class="muted">· {vm.osName || osName(vm.osinfo)}</span>{/if}
 				{#if vm.autostart}<span class="badge">autostart</span>{/if}
 				{#if !vm.persistent}<span class="badge">transient</span>{/if}
+				{#if vm.pendingRestart}<span class="badge warn">restart needed</span>{/if}
 			{/if}
 		</div>
 	</div>
@@ -183,7 +184,14 @@
 {#if vm?.pendingRestart}
 	<div class="alert info" style="margin-bottom:1rem">
 		<Icon name="info" />
-		<div>Configuration changes are pending. They take effect after the VM is <strong>shut down and started again</strong> (a reboot from inside the guest is not enough).</div>
+		<div>
+			Saved changes are waiting. They take effect after the VM is <strong>shut down and started again</strong> (a reboot from inside the guest is not enough).
+			{#if vm.pendingChanges?.length}
+				<ul class="pending">
+					{#each vm.pendingChanges as c (c)}<li>{c}</li>{/each}
+				</ul>
+			{/if}
+		</div>
 	</div>
 {/if}
 
@@ -241,6 +249,10 @@
 {/if}
 
 <style>
+	.pending {
+		margin: 0.35rem 0 0;
+		padding-left: 1.1rem;
+	}
 	.title {
 		min-width: 0;
 	}

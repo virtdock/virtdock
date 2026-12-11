@@ -195,3 +195,44 @@ func TestOSNameMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingChanges(t *testing.T) {
+	plan, err := BuildDomain(CreateRequest{Name: "vm", VCPUs: 2, MemoryBytes: 2 << 30, Graphics: "vnc", OSFamily: "linux"}, x86)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, _ := ParseDomain(plan.XML)
+	cfg, _ := ParseDomain(plan.XML)
+	if c := PendingChanges(live, cfg); len(c) != 0 {
+		t.Fatalf("same definition: %q", c)
+	}
+	cfg.OS.Type.Machine = "pc-q35-10.0"
+	cfg.Memory.Value, cfg.Memory.Unit = 4, "GiB"
+	disk := func(f string) libvirtxml.DomainDisk {
+		return libvirtxml.DomainDisk{
+			Device: "disk",
+			Source: &libvirtxml.DomainDiskSource{File: &libvirtxml.DomainDiskSourceFile{File: f}},
+			Target: &libvirtxml.DomainDiskTarget{Dev: "vdb", Bus: "virtio"},
+		}
+	}
+	live.Devices.Disks = append(live.Devices.Disks, disk("/old.qcow2"))
+	cfg.Devices.Disks = append(cfg.Devices.Disks, disk("/new.qcow2"))
+	cfg.Devices.Interfaces = append(cfg.Devices.Interfaces, libvirtxml.DomainInterface{
+		MAC:    &libvirtxml.DomainInterfaceMAC{Address: "52:54:00:00:00:02"},
+		Source: &libvirtxml.DomainInterfaceSource{Network: &libvirtxml.DomainInterfaceSourceNetwork{Network: "lab"}},
+	})
+	got := strings.Join(PendingChanges(live, cfg), "\n")
+	for _, want := range []string{
+		"Machine type: " + live.OS.Type.Machine + " → pc-q35-10.0",
+		"Max. memory: 2 GiB → 4 GiB",
+		"Disk vdb: /old.qcow2 → /new.qcow2",
+		"Network interface 52:54:00:00:00:02 lab added",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if !NeedsRestart(live, cfg) {
+		t.Error("NeedsRestart = false")
+	}
+}

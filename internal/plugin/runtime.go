@@ -46,10 +46,17 @@ type ProxyUser struct {
 	Role  string `json:"role"`
 }
 
-// Official plugins, offered in the "Add plugin" dialog.
+// DefaultCatalogURL is the list of official plugins, read at runtime so new
+// plugins are offered without a new virtdock release.
+const DefaultCatalogURL = "https://raw.githubusercontent.com/virtdock/virtdock/main/plugins/catalog.json"
+
+// Official plugins as this version knows them: used when the list on
+// GitHub can't be read.
 var officialCatalog = []config.PluginCatalogEntry{
 	{Source: "github.com/virtdock/maintenance", Name: "Updates & maintenance",
 		Description: "See pending updates on every node, and update and reboot nodes one by one while their VMs move to other nodes."},
+	{Source: "github.com/virtdock/alerts", Name: "Alerts",
+		Description: "Get told when a node goes down, memory or disks fill up, a storage pool is lost, a VM crashes or a task fails: by ntfy, email, Slack, Discord, Telegram or webhook."},
 }
 
 // Status is a runtime plugin as the admin UI shows it.
@@ -127,6 +134,14 @@ type Runtime struct {
 	latest  map[string]latestInfo
 	busySrc map[string]bool
 	stopped bool
+	remote  remoteCatalog
+}
+
+// remoteCatalog caches the list of official plugins read from CatalogURL.
+type remoteCatalog struct {
+	entries []config.PluginCatalogEntry // nil: never read
+	checked time.Time
+	err     string
 }
 
 func NewRuntime(cfg *config.Config, nodes *node.Manager, version string) *Runtime {
@@ -403,8 +418,8 @@ func (r *Runtime) Catalog(ctx context.Context) []CatalogItem {
 		e.Source = src
 		items = append(items, CatalogItem{PluginCatalogEntry: e, Official: official, Allowed: allowedSource(src, r.cfg.Plugins.AllowedSources)})
 	}
-	for _, e := range officialCatalog {
-		add(e, true)
+	for _, e := range r.official(ctx) {
+		add(e, strings.HasPrefix(strings.ToLower(e.Source), "github.com/virtdock/"))
 	}
 	for _, e := range r.cfg.Plugins.Catalog {
 		add(e, false)

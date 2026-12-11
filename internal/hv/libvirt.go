@@ -197,7 +197,7 @@ func (d *libvirtDriver) DomainAction(_ context.Context, name, action string) err
 // Migrate performs a peer-to-peer migration: the source libvirtd connects to
 // opts.DestURI itself, so the source host must be able to reach (and
 // authenticate to) the destination host.
-func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOptions) error {
+func (d *libvirtDriver) Migrate(ctx context.Context, name string, opts MigrateOptions) error {
 	d.mu.Lock()
 	dom, err := d.l.DomainLookupByName(name)
 	d.mu.Unlock()
@@ -250,7 +250,7 @@ func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOpti
 	if opts.UndefineSource {
 		flags |= libvirt.MigrateUndefineSource
 	}
-	params, err := d.migrateXML(dom, active || opts.ColdCopy, flags&libvirt.MigratePersistDest != 0, opts.DestSecModels)
+	params, err := d.migrateXML(ctx, dom, active || opts.ColdCopy, flags&libvirt.MigratePersistDest != 0, opts)
 	if err != nil {
 		if opts.ColdCopy {
 			d.mu.Lock()
@@ -272,12 +272,26 @@ func (d *libvirtDriver) Migrate(_ context.Context, name string, opts MigrateOpti
 	return err
 }
 
-// migrateXML returns migration parameters with the domain's XML minus
-// security labels the target can't use (see StripSecLabels), or none when
-// nothing needs changing.
-func (d *libvirtDriver) migrateXML(dom libvirt.Domain, running, persist bool, models []string) ([]libvirt.TypedParam, error) {
-	if models == nil {
+// migrateXML returns migration parameters with the domain's XML adapted to
+// the target: minus security labels it can't use (StripSecLabels) and
+// firmware paths it doesn't have (AdaptFirmware). None when nothing needs
+// changing.
+func (d *libvirtDriver) migrateXML(ctx context.Context, dom libvirt.Domain, running, persist bool, opts MigrateOptions) ([]libvirt.TypedParam, error) {
+	if opts.DestSecModels == nil && opts.DestFirmware == nil {
 		return nil, nil
+	}
+	// The target's firmware, looked up once (outside d.mu: it asks the target).
+	var firmware []string
+	if opts.DestFirmware != nil {
+		d.mu.Lock()
+		x, err := d.l.DomainGetXMLDesc(dom, libvirt.DomainXMLInactive)
+		d.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if info, err := DomainOS(x); err == nil && info.AutoFirmware && info.Loader != "" {
+			firmware = opts.DestFirmware(ctx, info.Arch, info.Machine)
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -287,9 +301,20 @@ func (d *libvirtDriver) migrateXML(dom libvirt.Domain, running, persist bool, mo
 		if err != nil {
 			return err
 		}
-		x, changed, err := StripSecLabels(x, models)
-		if err != nil {
-			return fmt.Errorf("adapting the XML to the target's security driver: %w", err)
+		changed := false
+		if opts.DestSecModels != nil {
+			var c bool
+			if x, c, err = StripSecLabels(x, opts.DestSecModels); err != nil {
+				return fmt.Errorf("adapting the XML to the target's security driver: %w", err)
+			}
+			changed = changed || c
+		}
+		if firmware != nil {
+			var c bool
+			if x, c, err = AdaptFirmware(x, firmware); err != nil {
+				return fmt.Errorf("adapting the XML to the target's firmware: %w", err)
+			}
+			changed = changed || c
 		}
 		if changed {
 			params = append(params, libvirt.TypedParam{Field: field, Value: *libvirt.NewTypedParamValueString(x)})

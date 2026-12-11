@@ -69,8 +69,13 @@ type PluginsConfig struct {
 	// an owner's repositories. Default: github.com/virtdock/*.
 	AllowedSources []string `yaml:"allowedSources"`
 	// Catalog lists plugins offered in the UI's "Add plugin" dialog, in
-	// addition to the built-in list of official plugins.
+	// addition to the official plugins.
 	Catalog []PluginCatalogEntry `yaml:"catalog"`
+	// CatalogURL is where the list of official plugins is read from (JSON,
+	// see docs/plugins.md), so new plugins show up without a new virtdock.
+	// Empty means virtdock's own list on GitHub; "none" uses only the list
+	// built into this version.
+	CatalogURL string `yaml:"catalogURL"`
 	// Dev runs plugins from local directories (an unpacked package with
 	// plugin.json), for plugin development. They can't be updated or removed
 	// in the UI.

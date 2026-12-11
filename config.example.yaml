@@ -153,6 +153,7 @@ plugins:
   # disabled: true                       # no installing or running plugins
   allowedSources:                        # GitHub repositories plugins may come from
     - github.com/virtdock/*
+  # catalogURL: none                     # official plugin list; default: virtdock's on GitHub, "none": built-in only
   # catalog:                             # extra entries for the "Add plugin" dialog
   #   - source: github.com/me/my-plugin
   #     name: My plugin
