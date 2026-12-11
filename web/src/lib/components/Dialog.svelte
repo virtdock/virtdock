@@ -8,8 +8,9 @@
 		open = $bindable(false),
 		title,
 		children,
-		footer
-	}: { open?: boolean; title: string; children: Snippet; footer?: Snippet } = $props();
+		footer,
+		wide = false
+	}: { open?: boolean; title: string; children: Snippet; footer?: Snippet; wide?: boolean } = $props();
 
 	let el = $state<HTMLDialogElement>();
 	// Unique per instance: several dialogs can be in the page at once.
@@ -27,6 +28,7 @@
 	onclose={() => (open = false)}
 	onclick={(e) => e.target === el && (open = false)}
 	aria-labelledby={titleId}
+	class:wide
 >
 	<div class="box">
 		<header>
@@ -50,6 +52,9 @@
 		width: min(32rem, calc(100vw - 2rem));
 		max-height: calc(100dvh - 2rem);
 		box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+	}
+	dialog.wide {
+		width: min(40rem, calc(100vw - 2rem));
 	}
 	dialog::backdrop {
 		background: rgba(5, 10, 20, 0.55);
@@ -78,7 +83,8 @@
 		border-top: 1px solid var(--border);
 	}
 	@media (max-width: 640px) {
-		dialog {
+		dialog,
+		dialog.wide {
 			width: 100vw;
 			max-width: 100vw;
 			margin: auto 0 0;

@@ -266,7 +266,7 @@
 	</p>
 {/if}
 
-<Dialog bind:open={addOpen} title="Add a plugin">
+<Dialog bind:open={addOpen} title="Add a plugin" wide>
 	<div class="catalog">
 		{#if catalog === null}
 			<div class="muted loading"><Icon name="loader" size={16} class="spin" /> Looking up plugins…</div>
@@ -523,7 +523,6 @@
 	.catalog {
 		display: grid;
 		gap: 0.75rem;
-		min-width: min(34rem, 80vw);
 	}
 	.cat-item {
 		padding: 0.9rem;
