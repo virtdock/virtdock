@@ -109,11 +109,56 @@ export interface PlanDisk {
 	poolType?: string;
 	shared: boolean;
 	onTarget: boolean;
+	/** Target pool a copy lands in (chosen, same directory, or most free space). */
 	targetPool?: string;
+	/** Where the disk is on the target when that isn't `path`. */
+	targetPath?: string;
+	/** The target's pool on the same shared storage, whatever it's called. */
+	sharedOn?: string;
+	/** Target pools the disk can be copied into. */
+	choices?: PoolChoice[];
 	backing?: string;
 	backingOnTarget: boolean;
 	capacity: number;
 	allocation: number;
+}
+
+export interface PoolChoice {
+	name: string;
+	type: string;
+	path: string;
+	available: number;
+	/** Room for what the disk uses now. */
+	fits: boolean;
+}
+
+export interface MigrateBody {
+	target?: string;
+	destURI?: string;
+	live: boolean;
+	persistent: boolean;
+	undefineSource: boolean;
+	copyStorage?: '' | 'all' | 'inc';
+	/** Target pool per disk, by target device. */
+	diskPools?: Record<string, string>;
+	deleteSourceDisks?: boolean;
+}
+
+/** Something that went wrong and needs someone to act (the bell). */
+export interface Notification {
+	id: string;
+	kind: string;
+	severity: 'error' | 'warning';
+	node?: string;
+	subject: { type: 'vm' | 'pool' | 'network' | 'task' | 'node' | string; name: string };
+	title: string;
+	message?: string;
+	firstSeen: string;
+	lastSeen: string;
+	count: number;
+	state: 'open' | 'dismissed';
+	dismissedBy?: string;
+	dismissedAt?: string;
 }
 
 export interface Job {
@@ -353,7 +398,7 @@ export const api = {
 	migrate: (
 		id: string,
 		dom: string,
-		body: { target?: string; destURI?: string; live: boolean; persistent: boolean; undefineSource: boolean; copyStorage?: '' | 'all' | 'inc' }
+		body: MigrateBody
 	) =>
 		request<Job>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate`, body),
 	cpuModels: (id: string, arch = '', machine = '') =>
@@ -364,17 +409,25 @@ export const api = {
 	deletePlacement: (id: string) => request<void>('DELETE', `/api/placement/${enc(id)}`),
 	migrationTargets: (id: string) => request<NodeSummary[]>('GET', `/api/nodes/${enc(id)}/migration-targets`),
 	hardware: (id: string) => request<Hardware>('GET', `/api/nodes/${enc(id)}/hardware`),
-	migratePlan: (id: string, dom: string, target: string) =>
-		request<MigratePlan>('GET', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate-plan?target=${enc(target)}`),
+	migratePlan: (id: string, dom: string, target: string, pools: Record<string, string> = {}) => {
+		const p = Object.entries(pools)
+			.filter(([, v]) => v)
+			.map(([k, v]) => `${k}:${v}`)
+			.join(',');
+		return request<MigratePlan>('GET', `/api/nodes/${enc(id)}/domains/${enc(dom)}/migrate-plan?target=${enc(target)}${p ? `&pools=${encodeURIComponent(p)}` : ''}`);
+	},
 	nodeLogs: (id: string, q: { lines?: number; priority?: number; unit?: string }) =>
 		request<LogEntry[]>('GET', `/api/nodes/${enc(id)}/logs?${qs(q)}`),
 	power: (id: string, action: 'reboot' | 'poweroff') => request<void>('POST', `/api/nodes/${enc(id)}/power`, { action }),
 	reconnect: (id: string) => request<void>('POST', `/api/nodes/${enc(id)}/reconnect`, {}),
-	addNode: (n: { name: string; uri: string; description?: string; identityFile?: string; migrationURI?: string }) =>
+	addNode: (n: { name: string; uri: string; description?: string; identityFile?: string; migrationURI?: string; autostartRetry?: boolean }) =>
 		request<NodeSummary>('POST', '/api/nodes', n),
 	removeNode: (id: string) => request<void>('DELETE', `/api/nodes/${enc(id)}`),
 	logs: (limit = 50) => request<LogEntry[]>('GET', `/api/logs?limit=${limit}`),
 	jobs: () => request<Job[]>('GET', '/api/jobs'),
+	notifications: () => request<Notification[]>('GET', '/api/notifications'),
+	dismissNotification: (id: string) => request<Notification>('POST', `/api/notifications/${enc(id)}/dismiss`, {}),
+	dismissAllNotifications: () => request<{ dismissed: number }>('POST', '/api/notifications/dismiss-all', {}),
 	cancelJob: (job: string) => request<void>('POST', `/api/jobs/${enc(job)}/cancel`, {}),
 	plugins: () => request<PluginManifest[]>('GET', '/api/plugins'),
 	installedPlugins: () => request<PluginStatus[]>('GET', '/api/plugins/installed'),

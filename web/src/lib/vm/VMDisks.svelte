@@ -149,7 +149,7 @@
 			<label class="field">
 				<span>Storage pool</span>
 				<select class="input" bind:value={spec.pool}>
-					{#each pools as p (p.name)}<option value={p.name}>{p.name} — {bytes(p.available, 0)} free</option>{/each}
+					{#each pools as p (p.name)}<option value={p.name}>{p.name} — {bytes(p.available)} free</option>{/each}
 				</select>
 			</label>
 			<label class="field">

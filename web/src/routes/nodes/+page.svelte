@@ -11,7 +11,7 @@
 	import { session } from '#lib/stores/session.svelte.ts';
 
 	let addOpen = $state(page.url.searchParams.has('add') && session.can('admin'));
-	let form = $state({ name: '', uri: '', description: '', identityFile: '', migrationURI: '' });
+	let form = $state({ name: '', uri: '', description: '', identityFile: '', migrationURI: '', autostartRetry: true });
 	let saving = $state(false);
 	let error = $state('');
 
@@ -24,9 +24,10 @@
 		saving = true;
 		error = '';
 		try {
-			const n = await api.addNode({ ...form, name: form.name || form.uri });
+			const { autostartRetry, ...rest } = form;
+			const n = await api.addNode({ ...rest, name: form.name || form.uri, ...(autostartRetry ? {} : { autostartRetry: false }) });
 			addOpen = false;
-			form = { name: '', uri: '', description: '', identityFile: '', migrationURI: '' };
+			form = { name: '', uri: '', description: '', identityFile: '', migrationURI: '', autostartRetry: true };
 			goto(`/nodes/${n.id}`);
 		} catch (err) {
 			error = (err as Error).message;
@@ -106,6 +107,14 @@
 				<span>Migration URI</span>
 				<input class="input" bind:value={form.migrationURI} placeholder="qemu+ssh://host/system" />
 				<small>How other libvirt hosts reach this node when migrating VMs to it.</small>
+			</label>
+			<label class="check">
+				<input type="checkbox" bind:checked={form.autostartRetry} />
+				<span
+					>Start VMs that didn't start at boot <small class="muted"
+						>— when their storage (NFS) wasn't mounted yet, virtdock starts them once it is</small
+					></span
+				>
 			</label>
 		</details>
 		{#if error}<div class="alert">{error}</div>{/if}

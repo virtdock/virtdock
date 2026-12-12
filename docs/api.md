@@ -36,11 +36,14 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | GET    | `/api/nodes/{id}/devices`, `/api/nodes/{id}/interfaces` | host PCI/USB devices, host NICs |
 | GET, POST | `/api/nodes/{id}/firewall`                 | firewalld zones                   |
 | POST   | `/api/nodes/{id}/domains/{vm}/{action}`       | start, shutdown, reboot, forceoff, suspend, resume |
-| POST   | `/api/nodes/{id}/domains/{vm}/migrate`        | `{target \| destURI, live, persistent, undefineSource, copyStorage: ""\|all\|inc}` |
+| POST   | `/api/nodes/{id}/domains/{vm}/migrate`        | `{target \| destURI, live, persistent, undefineSource, copyStorage: ""\|all\|inc, diskPools: {vda: pool}, deleteSourceDisks}` |
+| GET    | `/api/nodes/{id}/domains/{vm}/migrate-plan?target=&pools=vda:pool,…` | what a move to `target` does with each disk; pick target pools |
 | GET    | `/api/nodes/{id}/logs?priority=&unit=&lines=` | admin: host journal               |
 | POST   | `/api/nodes/{id}/power`                       | `{action: reboot\|poweroff}`      |
 | WS     | `/api/nodes/{id}/terminal`                    | PTY shell                         |
-| GET    | `/api/events`                                 | SSE: `nodes`, `node`, `log`, `job`, `domain` |
+| GET    | `/api/notifications`                          | problems that need someone to act (the bell), open first |
+| POST   | `/api/notifications/{id}/dismiss`, `/api/notifications/dismiss-all` | operator: dismiss for everyone; it reopens if it happens again. Plugin tokens may pass `{by}` to name the user |
+| GET    | `/api/events`                                 | SSE: `nodes`, `node`, `log`, `job`, `domain`, `notification` |
 | GET    | `/api/logs`                                   | activity log, merged with journal warnings for admins |
 | GET    | `/api/auth/config`, `/api/auth/me`            | sign-in options (`setup`: no admin yet), the signed-in user and role |
 | POST   | `/api/auth/claim` `{token}`                   | become the first admin with the setup token |

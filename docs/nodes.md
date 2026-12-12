@@ -31,7 +31,9 @@ To prepare a new host step by step (OS, libvirt, user, SSH key), see
 - Host restart / shutdown runs `systemctl reboot|poweroff`: as root, or via passwordless `sudo`
   (`youruser ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff`).
 - The logs view reads `journalctl`; the user needs to be in `systemd-journal` (or `adm`) to see
-  system logs.
+  system logs. The notifications bell needs the same access to show libvirt errors such as a VM
+  that didn't start at boot, and to start such VMs once their storage is ready; without it, the
+  bell shows one warning for the node instead.
 - The serial console runs `virsh console` on the node (package `libvirt-clients` / `libvirt-client`).
 - The firewall tab uses `firewall-cmd`. Over SSH, polkit refuses even read-only queries from
   users other than root ("Authorization failed"), so reading and changing rules needs root or

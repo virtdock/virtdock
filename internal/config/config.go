@@ -52,6 +52,10 @@ type Config struct {
 	// HistorySize is the number of metric samples kept per node.
 	HistorySize int `yaml:"historySize"`
 
+	// AutostartRetry: start VMs that failed to autostart at boot once
+	// their storage is ready (see NodeConfig.AutostartRetry). Default on.
+	AutostartRetry *bool `yaml:"autostartRetry"`
+
 	Auth    AuthConfig    `yaml:"auth"`
 	SSH     SSHConfig     `yaml:"ssh"`
 	Nodes   []NodeConfig  `yaml:"nodes"`
@@ -128,6 +132,10 @@ type NodeConfig struct {
 	// migrating a VM to it (peer-to-peer). Defaults to qemu+ssh://<host>/system.
 	MigrationURI string            `yaml:"migrationURI,omitempty" json:"migrationURI,omitempty"`
 	Labels       map[string]string `yaml:"labels,omitempty" json:"labels,omitempty"`
+	// AutostartRetry: when a VM fails to autostart at boot (its storage on
+	// the network wasn't mounted yet), virtdock starts it once the storage
+	// is ready. Default on; false turns it off for this node.
+	AutostartRetry *bool `yaml:"autostartRetry,omitempty" json:"autostartRetry,omitempty"`
 }
 
 // TLSConfig enables HTTPS. Either CertFile and KeyFile, or SelfSigned.

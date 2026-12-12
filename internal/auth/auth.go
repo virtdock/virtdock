@@ -79,6 +79,12 @@ type session struct {
 type ctxKey struct{}
 
 // UserFrom returns the signed-in user from a request context.
+// WithUser returns ctx carrying u, as the auth middleware does (for tests
+// and in-process callers).
+func WithUser(ctx context.Context, u *User) context.Context {
+	return context.WithValue(ctx, ctxKey{}, u)
+}
+
 func UserFrom(ctx context.Context) *User {
 	u, _ := ctx.Value(ctxKey{}).(*User)
 	return u

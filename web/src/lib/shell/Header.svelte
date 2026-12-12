@@ -2,6 +2,7 @@
 	import Logo from '../components/Logo.svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '../components/Icon.svelte';
+	import NotificationsPanel from './NotificationsPanel.svelte';
 	import { live } from '../stores/live.svelte';
 	import { session } from '../stores/session.svelte';
 	import { theme } from '../stores/theme.svelte';
@@ -38,6 +39,8 @@
 		<span class="pulse" aria-hidden="true"></span>
 		<span class="live-text">{live.connected ? 'Live' : 'Offline'}</span>
 	</span>
+
+	<NotificationsPanel />
 
 	<button
 		class="btn ghost icon"

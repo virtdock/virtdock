@@ -1,4 +1,5 @@
-import { api, type Job, type LogEntry, type MetricPoint, type NodeSummary } from '../api';
+import { api, type Job, type LogEntry, type MetricPoint, type NodeSummary, type Notification } from '../api';
+import { upsert as upsertNotification } from '../notifications';
 import { toasts } from './toast.svelte';
 
 /**
@@ -11,6 +12,8 @@ class LiveState {
 	history = $state<Record<string, MetricPoint[]>>({});
 	activity = $state<LogEntry[]>([]);
 	jobs = $state<Job[]>([]);
+	/** Problems that need someone to act (the bell), open first. */
+	notifications = $state<Notification[]>([]);
 	connected = $state(false);
 	/** Bumped when a VM's configuration changes ("domain" events), keyed node/name. */
 	domainRev = $state<Record<string, number>>({});
@@ -31,6 +34,7 @@ class LiveState {
 		if (this.es) return;
 		api.info().then((i) => (this.historySize = i.historySize)).catch(() => {});
 		api.jobs().then((j) => (this.jobs = j)).catch(() => {});
+		this.loadNotifications();
 		this.connect();
 	}
 
@@ -47,6 +51,8 @@ class LiveState {
 		es.addEventListener('nodes', (e) => {
 			const list: NodeSummary[] = JSON.parse(e.data);
 			this.nodes = list;
+			// After a reconnect, catch up on notifications raised meanwhile.
+			if (!this.connected) this.loadNotifications();
 			this.connected = true;
 			this.retry = 1000;
 			// (Re)load history for every node; the stream only carries the latest point.
@@ -62,6 +68,7 @@ class LiveState {
 			this.activity = [JSON.parse(e.data), ...this.activity].slice(0, 200);
 		});
 		es.addEventListener('job', (e) => this.upsertJob(JSON.parse(e.data)));
+		es.addEventListener('notification', (e) => (this.notifications = upsertNotification(this.notifications, JSON.parse(e.data))));
 		es.addEventListener('plugins', () => this.pluginsRev++);
 		es.addEventListener('placement', () => this.placementRev++);
 		es.addEventListener('domain', (e) => {
@@ -78,6 +85,10 @@ class LiveState {
 			setTimeout(() => this.connect(), this.retry);
 			this.retry = Math.min(this.retry * 2, 30000);
 		};
+	}
+
+	loadNotifications() {
+		api.notifications().then((l) => (this.notifications = l)).catch(() => {});
 	}
 
 	async loadHistory(id: string) {

@@ -121,6 +121,7 @@ type latestInfo struct {
 
 // Runtime installs, runs and updates plugins that admins add at runtime.
 type Runtime struct {
+	maint   maintenanceCache
 	cfg     *config.Config
 	nodes   *node.Manager
 	version string

@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/digitalocean/go-libvirt"
@@ -74,6 +75,16 @@ func (d *libvirtDriver) HostInterfaces(context.Context) ([]string, error) {
 		}
 		if name := netDeviceInterface(x); name != "" {
 			out = append(out, name)
+		}
+	}
+	// The device list leaves out virtual interfaces that existed before the
+	// node-device daemon started, such as a bridge set up at boot (br0 on
+	// Fedora); libvirt's interface list has them.
+	if ifs, _, err := d.l.ConnectListAllInterfaces(1, 0); err == nil {
+		for _, i := range ifs {
+			if !slices.Contains(out, i.Name) {
+				out = append(out, i.Name)
+			}
 		}
 	}
 	return out, nil

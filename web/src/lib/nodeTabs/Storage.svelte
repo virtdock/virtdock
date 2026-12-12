@@ -60,6 +60,10 @@
 		if (p.name === selected) await loadVolumes();
 	}
 
+	// Pools that are a folder on a filesystem report the whole filesystem's
+	// size and use, so other files on it (the OS, the rest of a NAS) count too.
+	const onFilesystem = (type: string) => ['dir', 'fs', 'netfs', 'gluster'].includes(type);
+
 	const poolCols: Column<Pool>[] = [
 		{ key: 'name', label: 'Pool', primary: true, sort: (p) => p.name },
 		{ key: 'type', label: 'Type', sort: (p) => p.type },
@@ -132,8 +136,8 @@
 						{#if p.autostart}<span class="badge">autostart</span>{/if}
 					{:else if c.key === 'type'}{p.type}
 					{:else if c.key === 'path'}<span class="mono">{p.path}</span>{#if p.source}<div class="muted small mono">{p.source}</div>{/if}
-					{:else if c.key === 'usage'}{#if p.active && p.capacity}<Meter value={(p.allocation / p.capacity) * 100} label="{bytes(p.allocation)} of {bytes(p.capacity)}" />{:else}–{/if}
-					{:else if c.key === 'free'}{p.active ? bytes(p.available, 0) : '–'}
+					{:else if c.key === 'usage'}{#if p.active && p.capacity}<Meter value={(p.allocation / p.capacity) * 100} label="{bytes(p.allocation)} of {bytes(p.capacity)} used{onFilesystem(p.type) ? ' on its filesystem, other files on it included' : ''}" />{:else}–{/if}
+					{:else if c.key === 'free'}{#if p.active}{bytes(p.available)} <span class="muted small">of {bytes(p.capacity)}</span>{:else}–{/if}
 					{:else if c.key === 'state'}<StatusBadge status={p.active ? 'running' : 'shutoff'} label={p.active ? 'Active' : 'Inactive'} />
 					{:else if c.key === 'actions' && admin}
 						<div class="toolbar">
@@ -245,7 +249,7 @@
 				</select>
 			</label>
 		</div>
-		{#if sel}<p class="hint">{bytes(sel.available, 0)} free in {sel.name}.</p>{/if}
+		{#if sel}<p class="hint">{bytes(sel.available)} free in {sel.name}.</p>{/if}
 	</form>
 	{#snippet footer()}
 		<button class="btn" onclick={() => (volOpen = false)}>Cancel</button>

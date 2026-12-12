@@ -122,9 +122,11 @@ func ParseDomainCPU(domXML string) (DomainCPU, error) {
 	return out, nil
 }
 
-// cpuGenerations orders x86 CPU model families from old to new. Models of
-// one vendor only run on that vendor's CPUs, so the two lists never compete;
-// the generic x86-64-vN levels run on both and rank below either.
+// cpuGenerations orders x86 CPU model families from old to new: generic
+// levels, then Intel's, then AMD's. The vendors' lists aren't comparable:
+// old models of the other vendor (Opteron_G1, G2) run on a modern CPU too,
+// but offer far less than its own vendor's models, so CPURankFor ranks
+// them below those.
 var cpuGenerations = []string{
 	"qemu64", "kvm64", "x86-64-v1", "x86-64-v2", "x86-64-v3", "x86-64-v4",
 	"486", "pentium", "pentium2", "pentium3", "coreduo", "core2duo", "n270", "Conroe", "Penryn",
@@ -156,12 +158,43 @@ func CPURank(model string) int {
 	return (best+1)*16 + min(15, len(model)-len(cpuGenerations[best]))
 }
 
+// modelVendor says whose family a model is: "Intel", "AMD", or "" for the
+// generic ones (qemu64, x86-64-vN) and unknown models.
+func modelVendor(model string) string {
+	r := CPURank(model)
+	switch {
+	case r == 0 || r < CPURank("486"):
+		return ""
+	case r < CPURank("Opteron_G1"):
+		return "Intel"
+	}
+	return "AMD"
+}
+
+// CPURankFor ranks a model for a host of the given vendor ("" for hosts of
+// both vendors, or unknown): models of the other vendor rank below all of
+// the vendor's own and the generic ones. Unknown models rank 0.
+func CPURankFor(model, vendor string) int {
+	r := CPURank(model)
+	if r == 0 {
+		return 0
+	}
+	if v := modelVendor(model); vendor != "" && v != "" && !strings.EqualFold(v, vendor) {
+		return r - 1<<16
+	}
+	return r
+}
+
 // BestCPU returns the newest of the given models, skipping deprecated
 // ones, or "".
-func BestCPU(models []CPUModel) string {
+func BestCPU(models []CPUModel) string { return BestCPUFor(models, "") }
+
+// BestCPUFor returns the model of the given models that offers a host of
+// vendor's the most (see CPURankFor), skipping deprecated ones, or "".
+func BestCPUFor(models []CPUModel, vendor string) string {
 	cands := slices.DeleteFunc(slices.Clone(models), func(m CPUModel) bool { return m.Deprecated || CPURank(m.Name) == 0 })
 	if len(cands) == 0 {
 		return ""
 	}
-	return slices.MaxFunc(cands, func(a, b CPUModel) int { return CPURank(a.Name) - CPURank(b.Name) }).Name
+	return slices.MaxFunc(cands, func(a, b CPUModel) int { return CPURankFor(a.Name, vendor) - CPURankFor(b.Name, vendor) }).Name
 }

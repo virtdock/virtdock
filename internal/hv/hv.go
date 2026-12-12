@@ -51,6 +51,9 @@ type Domain struct {
 type Event struct {
 	Domain string `json:"domain"`
 	Type   string `json:"type"`
+	// Detail is "crashed" when a stopped VM's QEMU process crashed (and for
+	// the crashed event), else empty.
+	Detail string `json:"detail,omitempty"`
 }
 
 type MigrateOptions struct {
@@ -80,6 +83,14 @@ type MigrateOptions struct {
 	// the caller turns it off again. If the migration fails, the source domain
 	// is turned off again. Requires CopyStorage.
 	ColdCopy bool
+	// DiskMoves points disks (by target device) somewhere else on the
+	// destination: a chosen pool, or shared storage mounted at another path.
+	// libvirt creates a copied disk's file there itself, in the pool whose
+	// directory it is in.
+	DiskMoves map[string]DiskMove
+	// CopyDisks, when set, are the only disks (by target device) copied
+	// with CopyStorage; the others are on storage both hosts reach.
+	CopyDisks []string
 }
 
 // MigrateProgress is a snapshot of a running migration (libvirt's job

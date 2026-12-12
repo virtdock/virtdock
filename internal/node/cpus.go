@@ -107,7 +107,20 @@ func commonCPU(hosts ...hv.HostCPU) string {
 			common = append(common, m)
 		}
 	}
-	return hv.BestCPU(common)
+	return hv.BestCPUFor(common, sharedVendor(hosts...))
+}
+
+// sharedVendor is the CPU vendor of all the hosts, or "" when they differ.
+func sharedVendor(hosts ...hv.HostCPU) string {
+	v := ""
+	for i, h := range hosts {
+		if i == 0 {
+			v = h.Vendor
+		} else if !strings.EqualFold(v, h.Vendor) {
+			return ""
+		}
+	}
+	return v
 }
 
 // CPUChoices lists the CPU models a VM on the node can use. arch and
@@ -152,8 +165,9 @@ func (m *Manager) CPUChoices(ctx context.Context, nodeID, arch, machine string) 
 		c.All = len(c.Nodes) == len(known)
 		out.Choices = append(out.Choices, c)
 	}
+	vendor := sharedVendor(known...)
 	slices.SortStableFunc(out.Choices, func(a, b CPUChoice) int {
-		if r := cmp.Compare(hv.CPURank(b.Name), hv.CPURank(a.Name)); r != 0 {
+		if r := cmp.Compare(hv.CPURankFor(b.Name, vendor), hv.CPURankFor(a.Name, vendor)); r != 0 {
 			return r
 		}
 		return strings.Compare(a.Name, b.Name)
