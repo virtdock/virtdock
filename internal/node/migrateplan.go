@@ -389,7 +389,11 @@ func poolChoices(dst []poolInfo, alloc uint64) []PoolChoice {
 		}
 		out = append(out, PoolChoice{Name: p.name, Type: p.typ, Path: p.path, Available: p.available, Fits: p.available >= alloc})
 	}
-	slices.SortStableFunc(out, func(a, b PoolChoice) int { return cmp.Compare(b.Available, a.Available) })
+	// Most free space first; by name on a tie, so the pick doesn't change
+	// from one look to the next.
+	slices.SortFunc(out, func(a, b PoolChoice) int {
+		return cmp.Or(cmp.Compare(b.Available, a.Available), strings.Compare(a.Name, b.Name))
+	})
 	return out
 }
 
