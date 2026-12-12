@@ -24,7 +24,12 @@ through a port-forward, but don't expose it like that.
 
 ### Real hosts, Gateway API, OIDC sign-in
 
-Create a key that the libvirt hosts accept (the user needs access to libvirt there), and a
+The simplest way to add a host: **Nodes → Add node → Set up a new machine** gives a command to
+run on it, which sets it up for virtdock's own SSH key (kept in `/data`, so keep `persistence`
+on) and adds it. The host has to reach virtdock at the address you opened it with, or at
+`config.baseURL`.
+
+To use your own key instead, create a key that the libvirt hosts accept (the user needs access to libvirt there), and a
 `known_hosts` file for them:
 
 ```sh

@@ -39,7 +39,11 @@ How the layers divide the work, from the browser down:
   - **`internal/hostcfg`** runs commands for what libvirt doesn't manage (firewall, host
     interfaces).
 - **`internal/transport`**: how a host is reached: SSH, a unix socket, TCP or mock. Over SSH, one
-  connection carries libvirt RPC, shell commands, terminals and the VNC tunnel.
+  connection carries libvirt RPC, shell commands, terminals and the VNC tunnel. It also holds
+  virtdock's own SSH key.
+- **`cmd/virtdock-node`** and **`internal/nodesetup`**: the setup command for a new host. It runs
+  on that host, not in virtdock: it installs and configures libvirt per distribution family, then
+  adds the host through `/api/node-setup/*` (`internal/api/nodesetup.go`) with a one-time code.
 
 ## Data flow
 

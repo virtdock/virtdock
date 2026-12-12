@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,5 +54,36 @@ func TestTrustHostKeys(t *testing.T) {
 	}
 	if _, err := TrustHostKeys(SSHOptions{DataDir: dir}, "x", "22", []string{"garbage"}); err == nil {
 		t.Fatal("garbage accepted")
+	}
+}
+
+// A node that set itself up is trusted also when knownHostsFiles point
+// elsewhere, such as a read-only Kubernetes Secret.
+func TestTrustedHostKeysAreReadWithKnownHostsFiles(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(secret, []byte("other.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	opts := SSHOptions{DataDir: dir}
+	opts.KnownHostsFiles = []string{secret}
+	pubLine, err := EnsureOwnKey(t.TempDir()) // any ed25519 key will do as a host key
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TrustHostKeys(opts, "192.168.1.50", "22", []string{pubLine}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(secret); strings.Contains(string(b), "192.168.1.50") {
+		t.Fatal("wrote to the configured file")
+	}
+	tr := &sshTransport{opts: opts}
+	cb, _, err := tr.hostKeyCallback("192.168.1.50:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(pubLine))
+	if err := cb("192.168.1.50:22", &net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 22}, pk); err != nil {
+		t.Fatalf("enrolled host not trusted: %v", err)
 	}
 }

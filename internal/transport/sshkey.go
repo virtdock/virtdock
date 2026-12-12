@@ -11,8 +11,6 @@ import (
 	"strings"
 
 	"golang.org/x/crypto/ssh"
-
-	"github.com/virtdock/virtdock/internal/config"
 )
 
 // OwnKeyFile is virtdock's own SSH key, in its data directory. virtdock
@@ -62,10 +60,9 @@ func newOwnKey(path string) ([]byte, error) {
 // in the file virtdock trusts new host keys in: known_hosts in the data
 // directory, or the first of ssh.knownHostsFiles when those are set.
 func TrustHostKeys(opts SSHOptions, host, port string, keys []string) (int, error) {
+	// virtdock's own known_hosts, which it always reads: configured
+	// knownHostsFiles may be read-only (a Kubernetes Secret).
 	file := filepath.Join(opts.DataDir, "known_hosts")
-	if len(opts.KnownHostsFiles) > 0 {
-		file = config.ExpandHome(opts.KnownHostsFiles[0])
-	}
 	addr := host
 	if port != "" && port != "22" {
 		addr = "[" + host + "]:" + port

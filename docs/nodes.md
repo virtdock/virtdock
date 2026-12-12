@@ -18,15 +18,32 @@ libvirt sockets, whatever `AllowStreamLocalForwarding` says. No action is needed
 uses the helper for that node without retrying the socket. The same SSH connection carries shell
 commands (logs, firewall, power), terminals and the tunnel to VNC consoles.
 
+### Adding and editing nodes
+
+**Nodes → Add node** either sets up a new machine with one command (it installs libvirt,
+creates the `virtdock` user with virtdock's SSH key and adds itself; see
+[node-setup.md](node-setup.md#the-quick-way-one-command)), or connects a host that's ready, by
+its URI.
+
+Later, **Edit** on the node's page renames it, or changes its description, URI, identity file,
+migration URI or the boot-start option. Its ID, and so its address (`/nodes/<id>`), placement
+rules and history, stay the same. A new URI or identity file reconnects the node (not while a
+migration on it runs); its VMs keep running. Nodes from the config file are changed there.
+
 ### Requirements on each node
 
 To prepare a new host step by step (OS, libvirt, user, SSH key), see
 [node-setup.md](node-setup.md).
 
 - The SSH user can access libvirt: root, or a member of the `libvirt` group.
-- Host keys are verified against `~/.ssh/known_hosts`. Connect once with `ssh`, or set
-  `ssh.acceptNewHostKeys: true` (trust on first use).
-- Auth uses ssh-agent plus `~/.ssh/id_*`. Passphrase-protected keys must be loaded in the agent.
+- Host keys are verified against `~/.ssh/known_hosts` (or `ssh.knownHostsFiles`) and virtdock's
+  own `<dataDir>/known_hosts`. Connect once with `ssh`, or set `ssh.acceptNewHostKeys: true`
+  (trust on first use). Hosts set up with the setup command report their keys, which virtdock
+  records in `<dataDir>/known_hosts`.
+- Auth uses ssh-agent, `~/.ssh/id_*`, `ssh.identityFiles`, and virtdock's own key,
+  `<dataDir>/ssh/id_ed25519`, which it creates at its first start (its public key is under
+  **Nodes → Add node**). Keep `<dataDir>` when you move or reinstall virtdock, or hosts set up
+  with that key no longer let it in. Passphrase-protected keys must be loaded in the agent.
 - `ProxyJump` from `~/.ssh/config` is supported.
 - Host restart / shutdown runs `systemctl reboot|poweroff`: as root, or via passwordless `sudo`
   (`youruser ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff`).

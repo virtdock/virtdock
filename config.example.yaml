@@ -64,6 +64,8 @@ nodes:
 ssh:
   useSSHConfig: true        # read ~/.ssh/config
   useAgent: true            # use $SSH_AUTH_SOCK
+  # virtdock also uses its own key, <dataDir>/ssh/id_ed25519, made at first start
+  # (Nodes -> Add node shows its public key). Extra keys:
   # identityFiles: [~/.ssh/virtdock_ed25519]
   # knownHostsFiles: [~/.ssh/known_hosts]
   acceptNewHostKeys: false  # trust-on-first-use; records keys in <dataDir>/known_hosts

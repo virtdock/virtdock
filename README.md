@@ -19,16 +19,22 @@ itself.
 
 - **Dashboard** of every host: CPU, memory, VMs, recent activity and journal warnings.
 - **Hosts:** metrics, logs, a terminal, virtual networks, storage pools, firewalld zones, and
-  restart / shut down.
+  restart / shut down. A new host is set up with one command that virtdock gives you (KVM,
+  libvirt, a user with virtdock's own SSH key), and it adds itself.
 - **VMs:** start / stop, graphical and serial consoles in the browser, disks (including bootable
-  USB and CD/DVD), network interfaces, snapshots, PCI / USB passthrough, shared folders, settings,
-  and a raw XML editor.
+  USB and CD/DVD), network interfaces, snapshots, PCI / USB passthrough, shared folders (from the
+  host or an NFS storage pool), settings, and a raw XML editor.
 - **Create VM wizard** with OS presets: install from an ISO, a disk image or PXE, with BIOS / UEFI,
   Secure Boot and TPM.
 - **Images:** upload an ISO or disk image from the browser, or download one from a URL into a
   storage pool. `.xz`, `.gz`, `.bz2` and `.zst` images are decompressed on the fly.
 - **Migration** between hosts: running VMs live, shut-off VMs with or without their disks. It
-  suggests the storage mode from where the disks are and warns about missing ISOs or a full pool.
+  suggests the storage mode from where the disks are, lets you pick the pool on the target for
+  each disk (and delete the old disks after the move), recommends a CPU model all hosts can run,
+  and warns about missing ISOs, networks or a full pool.
+- **Notifications:** a bell for what needs someone to act, such as an unreachable host or a VM
+  that didn't start at boot. When a VM didn't start because its NFS storage wasn't mounted yet,
+  virtdock starts it once it is.
 - **Hardware inventory** per host: system, BIOS, CPU, memory modules and PCI devices.
 - **Sign-in** with OAuth / OIDC (Keycloak, GitHub, Google…) or the host's own accounts (PAM).
 - Works on phones and tablets; light and dark themes.
@@ -56,8 +62,9 @@ docker compose up -d
 Open <http://127.0.0.1:8080>. Stop it with `docker compose down`.
 
 The demo lets everyone in without signing in, so it listens on `127.0.0.1` only. To add your own
-hosts, put an SSH key in [deploy/compose/ssh/](deploy/compose/ssh/README.md) and add the host in
-the UI (**Nodes → Add node**, e.g. `ssh://virtdock@hv1.lan`). The config is
+hosts, add them in the UI (**Nodes → Add node**, e.g. `ssh://virtdock@hv1.lan`): virtdock logs
+in with its own SSH key (shown in that dialog), or with one you put in
+[deploy/compose/ssh/](deploy/compose/ssh/README.md). The config is
 [deploy/compose/virtdock.yaml](deploy/compose/virtdock.yaml), and
 [compose.yaml](compose.yaml) shows how to manage the Docker host's own libvirt (Linux).
 
@@ -121,8 +128,10 @@ auth:
 
 - **Without any sign-in** (`auth.local.mode: none`), everyone who reaches virtdock is an admin
   acting as the OS user running it. It only allows that on a loopback address.
-- **Setting up a new host** (installing Debian, Ubuntu or Fedora and libvirt, the `virtdock`
-  user and its SSH key, bridges): [docs/node-setup.md](docs/node-setup.md).
+- **Setting up a new host**: **Nodes → Add node → Set up a new machine** gives one command for
+  Debian, Ubuntu, Fedora, RHEL, Rocky, Alma and Arch Linux. It installs and configures libvirt,
+  creates the `virtdock` user with virtdock's SSH key, adds the host, and leaves a list of what's
+  left to do. The same by hand, and bridges: [docs/node-setup.md](docs/node-setup.md).
 - **Host requirements** (SSH keys, sudo for power and firewall, UEFI / TPM packages) and
   **images** (how uploads and downloads work): [docs/nodes.md](docs/nodes.md).
 - **Migration** (keys between nodes, CPU and QEMU compatibility, shared storage over NFS):
@@ -138,12 +147,14 @@ the first time is **pending** and sees nothing until an admin approves them in
 | ------------ | --- |
 | **viewer**   | See hosts, VMs, metrics, the event log and jobs |
 | **operator** | Also start, stop, create, change, snapshot and migrate VMs, use VM consoles, and manage volumes. Disks and ISOs must come from a storage pool, and interfaces from a libvirt network |
-| **admin**    | Also add and remove hosts, host terminal, power, firewall and journal, networks, storage pools, raw XML, host paths, host bridges and macvtap, shared directories and passthrough devices, and users |
+| **admin**    | Also add, edit and remove hosts, host terminal, power, firewall and journal, networks, storage pools, raw XML, host paths, host bridges and macvtap, shared directories and passthrough devices, and users |
 
 The first admin either comes from the config (`adminUsers` / `adminGroups` on a provider or on
 `auth.local`), or enters the one-time **setup token** that virtdock logs (`setupToken=…`) while
 it has no admin. Every request is checked on the server; the UI only hides what a role cannot
-use.
+use. The exception is the new-host setup command: its script and binary download without
+signing in, and the host adds itself with a one-time code that only an admin can create, valid
+once and for an hour.
 
 Operators can use every volume in every storage pool, so don't define pools over host
 directories or volume groups that hold more than VM images (a `dir` pool on `/`, a `logical`
@@ -169,6 +180,9 @@ virtdock, for the local node):
 | `systemctl reboot` / `systemctl poweroff` | Host power | admin | root or passwordless sudo for `systemctl` |
 | a login shell | Host terminal | admin | whatever the SSH user has |
 
+- The setup command for a new host (`virtdock-node`) is run by you, once, as root on that host;
+  virtdock itself never runs it. What it changes is listed in
+  [docs/node-setup.md](docs/node-setup.md#the-quick-way-one-command).
 - virtdock never asks for or stores a sudo password. A privileged command runs directly when
   the SSH user is root, through `sudo -n` when sudo allows that exact command, and otherwise as
   the SSH user, which firewalld and systemd then refuse. Grant only what you use, for example:
@@ -217,7 +231,8 @@ the version from the tag:
 
 - the image `ghcr.io/virtdock/virtdock:0.1.0` (plus `:0.1` and `:latest`);
 - the chart `oci://ghcr.io/virtdock/helm/virtdock` 0.1.0;
-- `.deb` and `.rpm` packages, binaries and checksums on the GitHub release.
+- `.deb` and `.rpm` packages, binaries, `virtdock-node` (the new-host setup command, which
+  virtdock serves to new hosts) and checksums on the GitHub release.
 
 A tag like `v0.2.0-rc.1` makes a pre-release, which doesn't move `:latest`.
 

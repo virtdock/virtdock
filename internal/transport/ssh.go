@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -268,11 +269,16 @@ func (t *sshTransport) hostKeyCallback(addr string) (ssh.HostKeyCallback, []stri
 	if t.opts.InsecureIgnoreHostKey {
 		return ssh.InsecureIgnoreHostKey(), nil, nil // #nosec G106 -- explicit per-node opt-in (insecureIgnoreHostKey), off by default
 	}
-	files := t.opts.KnownHostsFiles
+	files := slices.Clone(t.opts.KnownHostsFiles)
 	if len(files) == 0 {
 		if home, err := os.UserHomeDir(); err == nil {
 			files = append(files, filepath.Join(home, ".ssh", "known_hosts"))
 		}
+	}
+	// virtdock's own file: keys trusted on first use and those of nodes
+	// that set themselves up. Read also when knownHostsFiles are set (they
+	// are often a read-only Secret).
+	if t.opts.DataDir != "" {
 		files = append(files, t.tofuFile())
 	}
 	var existing []string
