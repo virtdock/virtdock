@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,9 @@ func TestFailedJobRaises(t *testing.T) {
 	})
 	<-done
 	waitFor(t, "notification", 2*time.Second, func() bool { return len(s.List()) == 1 })
+	// The job saves the task history after raising the notification; wait
+	// for it, or removing the temp dir races with the write.
+	waitFor(t, "history saved", 2*time.Second, func() bool { _, err := os.Stat(m.jobsPath()); return err == nil })
 	l := s.List()
 	if l[0].Kind != "task-failed" || l[0].Title != `Task "Copy disk" failed` || l[0].Message != "boom" || l[0].Subject.Name != j.ID {
 		t.Fatalf("%+v", l[0])
