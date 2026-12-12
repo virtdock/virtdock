@@ -57,6 +57,18 @@ func TestCPURank(t *testing.T) {
 	if BestCPU([]CPUModel{{Name: "Conroe", Deprecated: true}, {Name: "Nehalem"}, {Name: "qemu64"}}) != "Nehalem" {
 		t.Error("BestCPU picked a deprecated or older model")
 	}
+	// Intel hosts can run old AMD models (fedora and virt2 both list
+	// Opteron_G2 as usable); they offer far less than the Intel ones.
+	intel := []CPUModel{{Name: "Opteron_G2-v1"}, {Name: "Opteron_G1"}, {Name: "IvyBridge-IBRS"}, {Name: "SandyBridge"}, {Name: "x86-64-v2"}}
+	if b := BestCPUFor(intel, "Intel"); b != "IvyBridge-IBRS" {
+		t.Errorf("Intel hosts: %s", b)
+	}
+	if CPURankFor("Opteron_G2", "Intel") >= CPURankFor("x86-64-v2", "Intel") || CPURankFor("Opteron_G2", "Intel") == 0 {
+		t.Error("the other vendor's models rank below the generic ones, but aren't unknown")
+	}
+	if b := BestCPUFor([]CPUModel{{Name: "EPYC-Rome"}, {Name: "Skylake-Client"}}, "AMD"); b != "EPYC-Rome" {
+		t.Errorf("AMD hosts: %s", b)
+	}
 }
 
 func TestParseDomainCPU(t *testing.T) {

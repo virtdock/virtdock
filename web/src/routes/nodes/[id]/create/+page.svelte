@@ -343,7 +343,7 @@
 									<label class="field">
 										<span>Pool</span>
 										<select class="input" bind:value={d.pool}>
-											{#each opts.pools.filter((p) => p.active) as p (p.name)}<option value={p.name}>{p.name} — {bytes(p.available, 0)} free</option>{/each}
+											{#each opts.pools.filter((p) => p.active) as p (p.name)}<option value={p.name}>{p.name} — {bytes(p.available)} free</option>{/each}
 										</select>
 									</label>
 									<label class="field"><span>Size (GiB)</span><input class="input" type="number" min="1" bind:value={d.sizeGiB} /></label>

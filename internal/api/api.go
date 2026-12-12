@@ -27,6 +27,7 @@ import (
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/notifications"
 	"github.com/virtdock/virtdock/internal/plugin"
 )
 
@@ -37,6 +38,7 @@ type Server struct {
 	auth    *auth.Service
 	plugins []plugin.Manifest
 	rt      *plugin.Runtime
+	notes   *notifications.Store
 	version string
 }
 
@@ -53,6 +55,7 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.notificationRoutes(mux)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
 	mux.HandleFunc("GET /api/jobs", func(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +258,7 @@ func (s *Server) handleDomainAction(w http.ResponseWriter, r *http.Request, n *n
 	defer cancel()
 	if err := n.DomainAction(ctx, name, action); err != nil {
 		s.bus.Log("error", n.ID(), "virtdock", fmt.Sprintf("%s %s failed: %v", action, name, err))
+		s.nodes.RecordFailedAction(n.ID(), action+" "+name)
 		writeError(w, err)
 		return
 	}

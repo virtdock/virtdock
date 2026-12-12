@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/notifications"
 	"github.com/virtdock/virtdock/internal/plugin"
 	"github.com/virtdock/virtdock/web"
 )
@@ -85,6 +87,8 @@ func run() error {
 		mgr.UseConfigFile(*cfgPath)
 		slog.Info("nodes are stored in the config file", "config", *cfgPath)
 	}
+	notes := notifications.New(filepath.Join(cfg.DataDir, "notifications.json"), bus, time.Now)
+	mgr.SetNotifications(notes)
 	if err := mgr.Start(ctx); err != nil {
 		return err
 	}
@@ -103,12 +107,13 @@ func run() error {
 	if *webDir != "" {
 		ui = os.DirFS(*webDir)
 	}
-	var apiOpts []api.Option
+	apiOpts := []api.Option{api.WithNotifications(notes)}
 	var rt *plugin.Runtime
 	if !cfg.Plugins.Disabled {
 		rt = plugin.NewRuntime(cfg, mgr, version)
 		as.SetBearerUsers(api.PluginUser(rt))
 		apiOpts = append(apiOpts, api.WithPlugins(rt))
+		mgr.SetMaintenanceCheck(rt.MaintenanceBusy)
 	}
 	handler := api.New(cfg, mgr, bus, as, ui, version, apiOpts...)
 	srv := &http.Server{

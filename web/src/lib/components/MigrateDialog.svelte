@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { api, type MigratePlan, type NodeSummary } from '../api';
+	import { api, type MigratePlan, type NodeSummary, type PlanDisk } from '../api';
 	import { bytes, pct } from '../format';
 	import { session } from '../stores/session.svelte';
 	import { attempt, toasts } from '../stores/toast.svelte';
@@ -24,6 +24,9 @@
 	let persistent = $state(true);
 	let undefineSource = $state(true);
 	let copyStorage = $state<'' | 'all' | 'inc'>('');
+	// Target pool chosen per disk (target device → pool); unset: the plan's pick.
+	let pools = $state<Record<string, string>>({});
+	let deleteSource = $state(false);
 	let busy = $state(false);
 	// What virtdock found about the disks on both hosts, for the chosen target.
 	let plan = $state<MigratePlan | null>(null);
@@ -52,6 +55,8 @@
 			mode = 'node';
 			live = active;
 			copyStorage = '';
+			pools = {};
+			deleteSource = false;
 			plan = null;
 			loaded = false;
 			attempt(() => api.migrationTargets(node.id)).then((t) => {
@@ -68,20 +73,31 @@
 		if (!active) persistent = true;
 	});
 
-	// Look at the disks on both hosts whenever the target changes, and
-	// preselect the storage mode that fits them.
+	// A new target has other pools: forget the choices made for the last one.
+	let planTarget = '';
+	$effect(() => {
+		if (target !== untrack(() => planTarget)) untrack(() => (pools = {}));
+	});
+
+	// Look at the disks on both hosts whenever the target or a chosen pool
+	// changes, and preselect the storage mode that fits them.
 	$effect(() => {
 		if (!open || mode !== 'node' || !target) return;
 		const seq = ++planSeq;
 		const tgt = target;
+		const chosen = { ...pools };
 		untrack(() => {
 			planBusy = true;
 			planErr = '';
-			api.migratePlan(node.id, name, tgt).then(
+			api.migratePlan(node.id, name, tgt, chosen).then(
 				(p) => {
 					if (seq !== planSeq) return;
 					plan = p;
-					copyStorage = p.suggested;
+					// A new target: take the mode that fits. A pool chosen for a
+					// disk: copying it is the point, and "changes only" can't move it.
+					if (tgt !== planTarget) copyStorage = p.suggested;
+					else if (p.suggested === 'all' && copyStorage !== 'all') copyStorage = 'all';
+					planTarget = tgt;
 					planBusy = false;
 				},
 				(e: Error) => {
@@ -99,19 +115,49 @@
 		if (!canCopy) untrack(() => (copyStorage = ''));
 	});
 
-	function diskWhere(d: MigratePlan['disks'][number]): string {
-		if (d.shared) return `shared (${d.poolType === 'network' ? 'network disk' : `${d.poolType} pool ${d.pool}`})`;
+	function diskWhere(d: PlanDisk): string {
 		const here = d.pool ? `${d.poolType} pool ${d.pool}` : 'not in a pool';
+		if (d.shared) {
+			if (d.poolType === 'network') return 'shared (network disk)';
+			if (!d.sharedOn) return `shared (${here})`;
+			const at = d.targetPath ? `, at ${d.targetPath}` : '';
+			return `${here} · same storage as ${d.sharedOn} on ${targetName}${at}`;
+		}
 		if (d.onTarget) return `${here} · already on ${targetName}`;
-		return `${here} · ${d.targetPool ? `→ pool ${d.targetPool} on ${targetName}` : `no pool for it on ${targetName}`}`;
+		return `${here} · ${d.targetPool ? `→ ${d.targetPool} on ${targetName}` : `no pool for it on ${targetName}`}`;
 	}
+
+	// The pool picker shows for disks that are copied, and for shared disks
+	// that could be copied off the shared storage instead.
+	const pickable = (d: PlanDisk) => (d.choices?.length ?? 0) > 0 && (d.shared || copyStorage !== '');
+
+	function choose(dev: string, pool: string) {
+		pools = { ...pools, [dev]: pool };
+	}
+
+	// Deleting the source's disks only makes sense once they're copied and the
+	// VM no longer exists there.
+	const canDelete = $derived(mode === 'node' && copyStorage !== '' && undefineSource);
+	$effect(() => {
+		if (!canDelete) untrack(() => (deleteSource = false));
+	});
+	const copiedBytes = $derived(
+		(plan?.disks ?? []).filter((d) => !d.shared && !d.readOnly && d.device === 'disk').reduce((n, d) => n + (d.capacity || 0), 0)
+	);
 
 	async function migrate() {
 		if (!ready) return;
 		busy = true;
 		const dest = mode === 'node' ? { target } : { destURI: destURI.trim() };
 		const job = await attempt(() =>
-			api.migrate(node.id, name, { ...dest, live: active && live, persistent, undefineSource, copyStorage: canCopy ? copyStorage : '' })
+			api.migrate(node.id, name, {
+				...dest,
+				live: active && live,
+				persistent,
+				undefineSource,
+				copyStorage: canCopy ? copyStorage : '',
+				...(mode === 'node' ? { diskPools: pools, deleteSourceDisks: canDelete && deleteSource } : {})
+			})
 		);
 		busy = false;
 		if (job) {
@@ -175,23 +221,6 @@
 
 		<fieldset>
 			<legend>Storage</legend>
-			{#if mode === 'node'}
-				{#if planBusy && !plan}
-					<p class="muted small">Checking the disks on both hosts…</p>
-				{:else if planErr}
-					<p class="muted small">Couldn't check the disks ({planErr}); choose yourself.</p>
-				{:else if plan && plan.disks.length > 0}
-					<ul class="disks">
-						{#each plan.disks as d (d.target + d.path)}
-							<li>
-								<span class="mono">{d.target}</span>
-								<span class="mono path" title={d.path}>{d.path}</span>
-								<small class="muted">{diskWhere(d)}{d.allocation ? ` · ${bytes(d.allocation)}` : ''}{d.backing ? ` · base image ${d.backingOnTarget ? 'on both' : 'only here'}` : ''}</small>
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			{/if}
 			<label class="check">
 				<input type="radio" bind:group={copyStorage} value="" />
 				<span>Storage is on a shared location <small class="muted">— NFS, Ceph, iSCSI…</small>{#if plan?.suggested === ''}<span class="rec">fits</span>{/if}</span>
@@ -206,6 +235,34 @@
 			</label>
 			{#if plan && mode === 'node' && copyStorage !== plan.suggested}
 				<p class="hint">For these disks, <strong>{label[plan.suggested]}</strong> fits better.</p>
+			{/if}
+			{#if mode === 'node'}
+				{#if planBusy && !plan}
+					<p class="muted small">Checking the disks on both hosts…</p>
+				{:else if planErr}
+					<p class="muted small">Couldn't check the disks ({planErr}); choose yourself.</p>
+				{:else if plan && plan.disks.length > 0}
+					<ul class="disks">
+						{#each plan.disks as d (d.target + d.path)}
+							<li>
+								<span class="mono">{d.target}</span>
+								<span class="mono path" title={d.path}>{d.path}</span>
+								<small class="muted">{diskWhere(d)}{d.allocation ? ` · ${bytes(d.allocation)}` : ''}{d.backing ? ` · base image ${d.backingOnTarget ? 'on both' : 'only here'}` : ''}</small>
+								{#if pickable(d)}
+									<label class="pick">
+										<span>{d.shared ? 'Keep or copy to' : 'Copy to'}</span>
+										<select class="input" value={pools[d.target] ?? (d.shared ? '' : (d.targetPool ?? ''))} onchange={(e) => choose(d.target, e.currentTarget.value)}>
+											{#if d.shared}<option value="">stays on {d.sharedOn ?? 'the shared storage'}</option>{/if}
+											{#each d.choices ?? [] as c (c.name)}
+												<option value={c.name} disabled={!c.fits}>{c.name} — {c.path} · {bytes(c.available)} free{c.fits ? '' : ' (too small)'}</option>
+											{/each}
+										</select>
+									</label>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
 			{/if}
 			{#if copyStorage && !plan}
 				<p class="hint">
@@ -239,6 +296,18 @@
 			<legend>Afterwards</legend>
 			<label class="check" class:dim={!active}><input type="checkbox" bind:checked={persistent} disabled={!active} /> <span>Keep the VM defined on the destination</span></label>
 			<label class="check"><input type="checkbox" bind:checked={undefineSource} /> <span>Remove the definition from {node.name}</span></label>
+			{#if mode === 'node'}
+				<label class="check" class:dim={!canDelete}>
+					<input type="checkbox" bind:checked={deleteSource} disabled={!canDelete} />
+					<span
+						>Delete the disks on {node.name} after the move{copiedBytes ? ` (${bytes(copiedBytes)})` : ''}
+						<small class="muted">— only once the VM runs on {targetName}; disks another VM uses are kept</small></span
+					>
+				</label>
+				{#if !deleteSource && canDelete}
+					<p class="hint small">If you leave them, you can delete them later under {node.name} → Storage.</p>
+				{/if}
+			{/if}
 			{#if !persistent && !undefineSource}
 				<p class="hint">Temporary migration: the VM runs on the destination until it shuts down, then exists only on {node.name} again.</p>
 			{/if}
@@ -309,7 +378,7 @@
 	.disks {
 		list-style: none;
 		padding: 0;
-		margin: 0 0 0.5rem;
+		margin: 0.6rem 0 0.25rem;
 		display: grid;
 		gap: 0.35rem;
 	}
@@ -321,6 +390,24 @@
 	}
 	.disks small {
 		grid-column: 2;
+	}
+	.pick {
+		grid-column: 2;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		margin-top: 0.2rem;
+		font-size: 0.8rem;
+	}
+	.pick span {
+		white-space: nowrap;
+		color: var(--text-muted);
+	}
+	.pick select {
+		flex: 1;
+		min-width: 0;
+		padding-top: 0.2rem;
+		padding-bottom: 0.2rem;
 	}
 	.path {
 		overflow: hidden;

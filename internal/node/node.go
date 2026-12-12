@@ -108,6 +108,15 @@ type Node struct {
 	// names whose saved definition may have changed (checkPending).
 	pending map[string]pendingCheck
 	recheck map[string]bool
+
+	// Notifications (watch.go).
+	hooks         *hooks
+	journalWarned bool
+	plannedUntil  time.Time // virtdock rebooted it: not "unreachable" until then
+	errSince      time.Time // unreachable since
+	unreachID     string    // the "can't reach" notification of this outage
+	unreachMsg    string
+	boot          bootRetry // VMs and pools to start after a failed autostart
 }
 
 type sample struct {
@@ -264,6 +273,7 @@ func (n *Node) run(ctx context.Context) {
 		}
 		slog.Warn("node disconnected", "node", n.cfg.ID, "err", err, "retry", backoff)
 		n.setStatus(StatusError, err)
+		n.checkUnreachable(time.Now(), err)
 		select {
 		case <-ctx.Done():
 			return
@@ -303,6 +313,9 @@ func (n *Node) session(ctx context.Context) error {
 		go func() {
 			for ev := range evs {
 				n.bus.Log("info", n.cfg.ID, "libvirt", fmt.Sprintf("VM %s %s", ev.Domain, ev.Type))
+				if ev.Type == "crashed" || ev.Detail == "crashed" {
+					n.notifyCrash(ev.Domain)
+				}
 				n.ConfigChanged(ev.Domain)
 			}
 		}()
@@ -314,6 +327,8 @@ func (n *Node) session(ctx context.Context) error {
 		return err
 	}
 	n.setStatus(StatusOnline, nil)
+	n.reachable(time.Now())
+	go n.watchJournal(sctx)
 
 	tk := time.NewTicker(n.poll)
 	defer tk.Stop()

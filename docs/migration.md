@@ -257,6 +257,77 @@ sudo touch /mnt/nas/x && sudo chown "$QEMU_USER" /mnt/nas/x && echo CHOWN-OK; su
 All three must print OK. In the migrate dialog virtdock then sees that the disks are on shared
 storage and suggests *storage is on a shared location*.
 
+**5. VMs on the share that start at boot.** Fedora runs one libvirt daemon per driver. The QEMU
+daemon starts at boot and starts the VMs marked *Start automatically when the host boots* right
+away, but the storage daemon, which mounts the share, only starts when something first talks to
+it. So those VMs fail with `Failed to autostart VM ...: Cannot access storage file
+'/mnt/nas/...'`, and libvirt doesn't try again.
+
+**virtdock takes care of this, with no setup on the node.** It reads each node's libvirt log
+(the SSH user needs to be in `systemd-journal`, see [Nodes](nodes.md)). When a VM fails to
+autostart, the bell shows it, and virtdock starts the VM as soon as the storage pools it uses
+are active, starting pools whose own autostart failed as well. The notification then says
+*Started by virtdock at 13:03* and moves to *Dismissed recently*. virtdock does this only for
+failures from the last 15 minutes (so only right after a boot), never for a VM that is running on
+another node, and gives up after 15 minutes of waiting for storage or three failed starts,
+leaving the notification open with the reason. To turn it off, set `autostartRetry: false` in
+the config file, for all nodes or under one node.
+
+*Optional:* if virtdock itself runs as a VM on that node, or the VMs must start without
+virtdock, make the QEMU daemon wait at boot until every autostart pool is active (for at most
+two minutes, so a dead NAS doesn't hold back VMs on local disks):
+
+```sh
+# on the node (Fedora)
+sudo tee /usr/local/libexec/libvirt-wait-pools >/dev/null <<'EOF'
+#!/bin/sh
+# Runs before virtqemud at boot: waits until every autostart storage pool is
+# active, so VMs that autostart find their disks on network pools (NFS...).
+# virtstoraged tries a pool's autostart only once, so pools still down are
+# started again every few seconds. After WAIT seconds it gives up and lets
+# virtqemud start anyway, so a dead NAS doesn't hold back VMs on local disks.
+# Once per boot: virtqemud exits when idle and starts again on demand, and a
+# pool stopped on purpose later must stay stopped.
+WAIT=${WAIT:-120}
+MARK=${MARK:-/run/libvirt-wait-pools.done}
+URI=storage:///system
+[ -e "$MARK" ] && exit 0
+end=$(($(date +%s) + WAIT))
+while :; do
+	if down=$(virsh -q -c "$URI" pool-list --inactive --autostart --name 2>&1); then
+		down=$(printf '%s\n' "$down" | sed '/^$/d')
+		[ -z "$down" ] && break
+		printf '%s\n' "$down" | while IFS= read -r p; do
+			virsh -q -c "$URI" pool-start "$p" >/dev/null 2>&1 && echo "started pool $p"
+		done
+	fi
+	if [ "$(date +%s)" -ge "$end" ]; then
+		echo "gave up after ${WAIT}s, not active: $(echo $down)" >&2
+		break
+	fi
+	sleep 3
+done
+touch "$MARK"
+EOF
+sudo chmod 0755 /usr/local/libexec/libvirt-wait-pools
+sudo mkdir -p /etc/systemd/system/virtqemud.service.d
+sudo tee /etc/systemd/system/virtqemud.service.d/wait-pools.conf >/dev/null <<'EOF'
+[Unit]
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStartPre=-/usr/local/libexec/libvirt-wait-pools
+TimeoutStartSec=180
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable virtqemud.service   # start at boot, not only on demand
+```
+
+It takes effect at the next boot. To check it after a reboot, `journalctl -b -u virtqemud` should
+show no `Failed to autostart`, and the VMs should be running. Debian and Ubuntu run a single
+`libvirtd`, which starts the pools before the VMs and doesn't need this.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -270,4 +341,5 @@ storage and suggests *storage is on a shared location*.
 | Migration from Debian/Ubuntu to Fedora/RHEL (or back), virtdock 0.0.11: `unsupported configuration: Security driver model 'apparmor' is not available` | The hosts confine VMs differently (AppArmor vs SELinux). From virtdock 0.0.12, migration leaves out the security labels the target doesn't support, and the target applies its own. Update virtdock. |
 | UEFI VM between distributions, virtdock 0.0.11: `Failed to open file '/usr/share/OVMF/OVMF_VARS_4M.fd'` (or `/usr/share/edk2/ovmf/…`) | Debian and Fedora install the same UEFI firmware under different paths. From virtdock 0.0.12, a VM with automatic firmware (`<os firmware='efi'>`, what virtdock's create wizard makes) gets the target's own build. A VM with hand-picked firmware needs the same file at the same path on the target. |
 | `unsupported configuration: Emulator '…' does not support machine type 'pc-q35-11.1'` | The VM was created on a host with a newer QEMU. The migrate dialog says so before you start. Set its machine type to the newest one the older host has (e.g. `pc-q35-10.0`) under Settings → Hardware → Machine → Change, then shut the VM down and start it again; or update QEMU on the older host. |
+| VM marked *Start automatically when the host boots* stays off after a reboot, and `journalctl -b -u virtqemud` says `Failed to autostart VM ...: Cannot access storage file '/mnt/nas/...'` | Fedora: the share wasn't mounted yet when the VMs were started. virtdock starts them once the share is mounted (see [Shared storage over NFS](#shared-storage-over-nfs) step 5); check the bell for why it didn't. |
 | Upload or new disk on NFS: `Failed to create file ...: Operation not permitted` | The NAS maps root to another user ("Map root to admin"), so libvirt can't set the file's owner. Use **No mapping**. |

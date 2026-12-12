@@ -16,6 +16,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/hv"
+	"github.com/virtdock/virtdock/internal/notifications"
 	"github.com/virtdock/virtdock/internal/transport"
 )
 
@@ -42,10 +43,32 @@ type Manager struct {
 
 	placeMu   sync.Mutex
 	placement []PlacementRule
+
+	hooks *hooks
 }
 
 func NewManager(cfg *config.Config, bus *events.Bus) *Manager {
-	return &Manager{cfg: cfg, bus: bus, nodes: map[string]*Node{}}
+	m := &Manager{cfg: cfg, bus: bus, nodes: map[string]*Node{}}
+	m.hooks = &hooks{autostart: cfg.AutostartRetry == nil || *cfg.AutostartRetry, elsewhere: m.runningElsewhere}
+	return m
+}
+
+// runningElsewhere names the node, other than node, on which a VM with
+// this UUID is running or paused, as last seen.
+func (m *Manager) runningElsewhere(node, uuid string) string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for id, n := range m.nodes {
+		if id == node || uuid == "" {
+			continue
+		}
+		for _, d := range n.Domains() {
+			if d.UUID == uuid && (d.State == "running" || d.State == "paused") {
+				return n.cfg.Name
+			}
+		}
+	}
+	return ""
 }
 
 func (m *Manager) storePath() string { return filepath.Join(m.cfg.DataDir, "nodes.json") }
@@ -83,6 +106,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	for _, nc := range stored {
 		if err := m.add(nc, "user"); err != nil {
 			m.bus.Log("error", nc.ID, "virtdock", "skipping stored node: "+err.Error())
+			m.notifyBackground(nc.ID, notifications.Subject{Type: "node", Name: nc.ID}, "Node "+nc.ID+" wasn't loaded", err.Error())
 		}
 	}
 	return nil
@@ -90,6 +114,9 @@ func (m *Manager) Start(ctx context.Context) error {
 
 func (m *Manager) add(nc config.NodeConfig, source string) error {
 	n, err := newNode(nc, source, m.cfg, m.bus)
+	if n != nil {
+		n.hooks = m.hooks
+	}
 	if err != nil {
 		return err
 	}
@@ -358,6 +385,10 @@ func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, meta
 			j.Status, j.Error = "failed", "cancelled"
 		case err != nil:
 			j.Status, j.Error = "failed", err.Error()
+			m.hooks.raise(notifications.Input{
+				Kind: "task-failed", Severity: notifications.Warning, Node: nodeID, Subject: notifications.Subject{Type: "task", Name: j.ID},
+				Title: fmt.Sprintf("Task %q failed", j.Title), Message: err.Error(),
+			})
 		default:
 			j.Status = "done"
 			j.Phase, j.Detail = "", ""
@@ -379,6 +410,12 @@ type MigrateRequest struct {
 	Persistent     bool   `json:"persistent"`
 	UndefineSource bool   `json:"undefineSource"`
 	CopyStorage    string `json:"copyStorage,omitempty"` // "", "all" or "inc"
+	// DiskPools chooses the target pool a disk is copied into, by target
+	// device ("vda": "raspnas"). Disks not named go where the plan puts them.
+	DiskPools map[string]string `json:"diskPools,omitempty"`
+	// DeleteSourceDisks deletes the copied disks on the source once the VM
+	// runs on the target. Needs UndefineSource.
+	DeleteSourceDisks bool `json:"deleteSourceDisks,omitempty"`
 }
 
 // MigrationTargets lists nodes a domain on src could be migrated to.
@@ -433,7 +470,24 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 	if err != nil {
 		return Job{}, err
 	}
+	if req.DeleteSourceDisks && (!req.UndefineSource || req.CopyStorage == "") {
+		return Job{}, errors.New("deleting the source's disks needs copied storage and removing the definition from the source")
+	}
 	cur, _ := src.Domain(domain)
+	var moves map[string]hv.DiskMove
+	var copyDisks []string
+	var srcVols []sourceVolume
+	if dst != nil {
+		pctx, pcancel := context.WithTimeout(m.ctx, 30*time.Second)
+		offline := cur.State == "shutoff" || cur.State == "crashed"
+		moves, copyDisks, srcVols, err = m.storagePlan(pctx, src, dst, domain, req, offline)
+		pcancel()
+		if err != nil {
+			return Job{}, err
+		}
+	} else if len(req.DiskPools) > 0 {
+		return Job{}, errors.New("choosing target pools needs a target node in virtdock")
+	}
 	// A shut-off VM whose disks should be copied is moved "cold": started
 	// paused, migrated with its storage, then turned off on the target. That
 	// last step needs the target's connection, so only for virtdock nodes.
@@ -469,11 +523,19 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		if dst != nil {
 			opts.DestSecModels = dst.secModels(ctx)
 			opts.DestFirmware = dst.firmware
+			opts.DiskMoves = moves
+			if req.CopyStorage != "" {
+				opts.CopyDisks = copyDisks
+			}
 		}
 		err := drv.Migrate(ctx, domain, opts)
 		if err == nil && dst != nil {
 			c.Report("finishing", "Finishing on "+destName, 0, 0)
 			m.afterMigrate(ctx, dst, domain, cur, cold, opts.Persistent)
+			if req.DeleteSourceDisks {
+				c.Report("finishing", "Deleting the disks on "+src.cfg.Name, 0, 0)
+				m.deleteSourceDisks(ctx, src, domain, srcVols)
+			}
 		}
 		if err != nil {
 			m.bus.Log("error", srcID, "virtdock", title+" failed: "+err.Error())
@@ -537,18 +599,24 @@ func (n *Node) firmware(ctx context.Context, arch, machine string) []string {
 func (m *Manager) afterMigrate(ctx context.Context, dst *Node, domain string, was hv.Domain, cold, persistent bool) {
 	ddrv, err := dst.driver()
 	if err != nil {
-		m.bus.Log("warn", dst.cfg.ID, "virtdock", fmt.Sprintf("%s was migrated, but the target is unreachable to finish up: %v", domain, err))
+		msg := fmt.Sprintf("%s was migrated, but the target is unreachable to finish up: %v", domain, err)
+		m.bus.Log("warn", dst.cfg.ID, "virtdock", msg)
+		m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.cfg.Name, msg)
 		return
 	}
 	if cold {
 		if err := ddrv.DomainAction(ctx, domain, "forceoff"); err != nil {
-			m.bus.Log("warn", dst.cfg.ID, "virtdock", fmt.Sprintf("%s was copied but is still paused on %s; turn it off: %v", domain, dst.cfg.Name, err))
+			msg := fmt.Sprintf("%s was copied but is still paused on %s; turn it off: %v", domain, dst.cfg.Name, err)
+			m.bus.Log("warn", dst.cfg.ID, "virtdock", msg)
+			m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.cfg.Name, msg)
 		}
 	}
 	if persistent && was.Autostart {
 		if ext, err := hv.Ext(ddrv); err == nil {
 			if err := ext.SetAutostart(ctx, domain, true); err != nil {
-				m.bus.Log("warn", dst.cfg.ID, "virtdock", fmt.Sprintf("couldn't turn on autostart for %s on %s: %v", domain, dst.cfg.Name, err))
+				msg := fmt.Sprintf("couldn't turn on autostart for %s on %s: %v", domain, dst.cfg.Name, err)
+				m.bus.Log("warn", dst.cfg.ID, "virtdock", msg)
+				m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.cfg.Name, msg)
 			}
 		}
 	}

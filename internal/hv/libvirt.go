@@ -283,7 +283,7 @@ func (d *libvirtDriver) Migrate(ctx context.Context, name string, opts MigrateOp
 // firmware paths it doesn't have (AdaptFirmware). None when nothing needs
 // changing.
 func (d *libvirtDriver) migrateXML(ctx context.Context, dom libvirt.Domain, running, persist bool, opts MigrateOptions) ([]libvirt.TypedParam, error) {
-	if opts.DestSecModels == nil && opts.DestFirmware == nil {
+	if opts.DestSecModels == nil && opts.DestFirmware == nil && len(opts.DiskMoves) == 0 && len(opts.CopyDisks) == 0 {
 		return nil, nil
 	}
 	// The target's firmware, looked up once (outside d.mu: it asks the target).
@@ -322,6 +322,13 @@ func (d *libvirtDriver) migrateXML(ctx context.Context, dom libvirt.Domain, runn
 			}
 			changed = changed || c
 		}
+		if len(opts.DiskMoves) > 0 {
+			var c bool
+			if x, c, err = RewriteDisks(x, opts.DiskMoves); err != nil {
+				return fmt.Errorf("pointing the disks at their new place: %w", err)
+			}
+			changed = changed || c
+		}
 		if changed {
 			params = append(params, libvirt.TypedParam{Field: field, Value: *libvirt.NewTypedParamValueString(x)})
 		}
@@ -340,6 +347,10 @@ func (d *libvirtDriver) migrateXML(ctx context.Context, dom libvirt.Domain, runn
 				return nil, err
 			}
 		}
+	}
+	// One parameter per disk: libvirt reads migrate_disks as a list.
+	for _, dev := range opts.CopyDisks {
+		params = append(params, libvirt.TypedParam{Field: libvirt.MigrateParamMigrateDisks, Value: *libvirt.NewTypedParamValueString(dev)})
 	}
 	return params, nil
 }
@@ -364,8 +375,13 @@ func (d *libvirtDriver) Events(ctx context.Context) (<-chan Event, error) {
 			if !ok {
 				name = fmt.Sprintf("event-%d", ev.Event)
 			}
+			detail := ""
+			if libvirt.DomainEventType(ev.Event) == libvirt.DomainEventCrashed ||
+				libvirt.DomainEventType(ev.Event) == libvirt.DomainEventStopped && libvirt.DomainEventStoppedDetailType(ev.Detail) == libvirt.DomainEventStoppedCrashed {
+				detail = "crashed"
+			}
 			select {
-			case out <- Event{Domain: ev.Dom.Name, Type: name}:
+			case out <- Event{Domain: ev.Dom.Name, Type: name, Detail: detail}:
 			case <-ctx.Done():
 				return
 			}

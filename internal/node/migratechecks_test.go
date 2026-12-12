@@ -89,6 +89,14 @@ func TestNetworkIssues(t *testing.T) {
 	if is := networkIssues(dom, nets, nil, "virt2"); len(is) != 2 {
 		t.Errorf("without the interface list, bridges aren't checked: %+v", is)
 	}
+	// br9 missing from the interface list, but a running network uses it
+	// (libvirt's device list leaves out bridges made at boot).
+	nets = append(nets, hv.NetworkState{XML: `<network><name>lan9</name><forward mode="bridge"/><bridge name="br9"/></network>`, Active: true})
+	for _, i := range networkIssues(dom, nets, []string{"lo", "eno1", "br0"}, "virt2") {
+		if strings.Contains(i.Msg, "br9") {
+			t.Errorf("br9 is in use by a running network: %s", i.Msg)
+		}
+	}
 }
 
 func TestSecLabelIssues(t *testing.T) {

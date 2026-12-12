@@ -206,6 +206,7 @@ func (n *Node) Power(ctx context.Context, action string) error {
 	if err != nil {
 		return fmt.Errorf("%s failed (the ssh user needs root or passwordless sudo for systemctl): %w", action, err)
 	}
+	n.expectDowntime(plannedDowntime)
 	n.bus.Log("warn", n.cfg.ID, "virtdock", fmt.Sprintf("%s requested for %s", action, n.cfg.Name))
 	return nil
 }

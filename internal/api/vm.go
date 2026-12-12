@@ -52,7 +52,20 @@ func (s *Server) changed(r *http.Request, n *node.Node, domain, msg string) {
 
 func (s *Server) failed(w http.ResponseWriter, n *node.Node, what string, err error) {
 	s.bus.Log("error", n.ID(), "virtdock", fmt.Sprintf("%s failed: %v", what, err))
+	s.nodes.RecordFailedAction(n.ID(), what)
 	writeError(w, err)
+}
+
+// diskPools reads "vda:raspnas,vdb:rpinas" (the migrate dialog's choice of
+// target pool per disk).
+func diskPools(q string) map[string]string {
+	out := map[string]string{}
+	for _, kv := range strings.Split(q, ",") {
+		if dev, pool, ok := strings.Cut(kv, ":"); ok && dev != "" && pool != "" {
+			out[dev] = pool
+		}
+	}
+	return out
 }
 
 func (s *Server) vmRoutes(mux *http.ServeMux) {
@@ -62,7 +75,7 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+p+"/migrate-plan", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
 		ctx, cancel := context.WithTimeout(r.Context(), short)
 		defer cancel()
-		plan, err := s.nodes.MigratePlan(ctx, n.ID(), r.PathValue("name"), r.URL.Query().Get("target"))
+		plan, err := s.nodes.MigratePlan(ctx, n.ID(), r.PathValue("name"), r.URL.Query().Get("target"), diskPools(r.URL.Query().Get("pools")))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -1101,6 +1114,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, ctx contex
 		if err := n.DomainAction(ctx, req.Name, "start"); err != nil {
 			warnings = append(warnings, "start: "+err.Error())
 			s.bus.Log("error", n.ID(), "virtdock", fmt.Sprintf("starting %s failed: %v", req.Name, err))
+			s.nodes.RecordFailedAction(n.ID(), "start "+req.Name)
 		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"name": req.Name, "warnings": warnings})

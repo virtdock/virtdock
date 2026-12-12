@@ -25,6 +25,11 @@ func networkIssues(domXML string, nets []hv.NetworkState, ifaces []string, dstNa
 		var nx libvirtxml.Network
 		if nx.Unmarshal(n.XML) == nil {
 			active[nx.Name] = n.Active
+			// A running network on a host bridge (forward mode bridge) means
+			// the bridge exists, whatever the interface list says.
+			if n.Active && nx.Bridge != nil && nx.Bridge.Name != "" && ifaces != nil && !slices.Contains(ifaces, nx.Bridge.Name) {
+				ifaces = append(slices.Clip(ifaces), nx.Bridge.Name)
+			}
 		}
 	}
 	var issues []PlanIssue
