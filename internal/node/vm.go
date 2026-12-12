@@ -85,6 +85,8 @@ func (n *Node) pollVMStats(ctx context.Context, drv hv.Driver, doms []hv.Domain)
 	defer n.mu.Unlock()
 	if n.vmHist == nil {
 		n.vmHist = map[string][]VMPoint{}
+	}
+	if n.vmPrev == nil { // also after a reconnect, which keeps vmHist
 		n.vmPrev = map[string]vmPrev{}
 	}
 	seen := map[string]bool{}

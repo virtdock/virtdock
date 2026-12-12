@@ -49,7 +49,7 @@ func TestAdminRoutesExist(t *testing.T) {
 	}
 	for p := range adminRoutes {
 		switch p {
-		case "POST /api/nodes", "DELETE /api/nodes/{id}", "POST /api/nodes/{id}/power", "GET /api/nodes/{id}/terminal", "GET /api/nodes/{id}/logs":
+		case "POST /api/nodes", "DELETE /api/nodes/{id}", "PATCH /api/nodes/{id}", "GET /api/nodes/{id}/config", "POST /api/nodes/{id}/power", "GET /api/nodes/{id}/terminal", "GET /api/nodes/{id}/logs":
 			continue // registered in New
 		}
 		probe(p)

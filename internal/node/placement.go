@@ -230,7 +230,7 @@ func (m *Manager) placementIssues(vm string, dst *Node) []PlanIssue {
 		}
 		issues = append(issues, PlanIssue{Level: level, Msg: fmt.Sprintf(
 			"Placement rule %q keeps %s on different nodes, and %s already has %s. %s",
-			r.Name, strings.Join(r.VMs, ", "), dst.cfg.Name, strings.Join(others, ", "), how)})
+			r.Name, strings.Join(r.VMs, ", "), dst.Name(), strings.Join(others, ", "), how)})
 	}
 	return issues
 }

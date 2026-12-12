@@ -297,19 +297,29 @@ func poolsOf(domXML string, pools []bootPool) []string {
 		case disk.Source.Volume != nil:
 			add(disk.Source.Volume.Pool)
 		case disk.Source.File != nil && disk.Source.File.File != "":
-			dir := filepath.Dir(filepath.Clean(disk.Source.File.File))
-			best := ""
-			for _, p := range pools {
-				// The deepest pool holding the file: a pool on an NFS mount
-				// inside another pool's folder is the one that matters.
-				if p.path != "" && (dir == p.path || strings.HasPrefix(dir, p.path+"/")) && len(p.path) > len(pathOf(pools, best)) {
-					best = p.name
-				}
-			}
-			add(best)
+			add(poolHolding(pools, filepath.Dir(filepath.Clean(disk.Source.File.File))))
+		}
+	}
+	// A shared directory in a pool (an NFS share) is there only once the
+	// pool is mounted, too.
+	for _, fs := range x.Devices.Filesystems {
+		if fs.Source != nil && fs.Source.Mount != nil && fs.Source.Mount.Dir != "" {
+			add(poolHolding(pools, filepath.Clean(fs.Source.Mount.Dir)))
 		}
 	}
 	return out
+}
+
+// poolHolding is the deepest pool holding dir: a pool on an NFS mount
+// inside another pool's folder is the one that matters.
+func poolHolding(pools []bootPool, dir string) string {
+	best := ""
+	for _, p := range pools {
+		if p.path != "" && (dir == p.path || strings.HasPrefix(dir, p.path+"/")) && len(p.path) > len(pathOf(pools, best)) {
+			best = p.name
+		}
+	}
+	return best
 }
 
 func pathOf(pools []bootPool, name string) string {
@@ -327,7 +337,8 @@ func (n *Node) autostartRetryOn() bool {
 	if n.hooks == nil || !n.hooks.retryAutostart() {
 		return false
 	}
-	return n.cfg.AutostartRetry == nil || *n.cfg.AutostartRetry
+	c := n.Config()
+	return c.AutostartRetry == nil || *c.AutostartRetry
 }
 
 // retryAfterBoot queues a failed autostart seen in the journal.

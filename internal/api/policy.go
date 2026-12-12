@@ -21,8 +21,10 @@ import (
 // files or devices.
 var adminRoutes = map[string]bool{
 	// Nodes: adding one makes virtdock connect wherever it is told.
-	"POST /api/nodes":        true,
-	"DELETE /api/nodes/{id}": true,
+	"POST /api/nodes":            true,
+	"DELETE /api/nodes/{id}":     true,
+	"PATCH /api/nodes/{id}":      true,
+	"GET /api/nodes/{id}/config": true,
 	// A setup command adds a node too; virtdock's public key isn't secret,
 	// but only admins have a use for it.
 	"POST /api/node-setup/tokens": true,

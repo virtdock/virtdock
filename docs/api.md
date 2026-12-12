@@ -16,6 +16,8 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | ------ | --------------------------------------------- | --------------------------------- |
 | GET    | `/api/healthz`                                | liveness, no sign-in needed       |
 | GET    | `/api/nodes`, `/api/nodes/{id}`               | node summaries                    |
+| PATCH  | `/api/nodes/{id}` `{name, uri, description, identityFile, migrationURI, autostartRetry}` | admin: rename a node or change its connection (the ID stays; a new `uri` reconnects) |
+| GET    | `/api/nodes/{id}/config`                      | admin: the node's settings, for editing |
 | GET    | `/api/nodes/{id}/metrics?since=`              | metric history                    |
 | GET    | `/api/nodes/{id}/domains`                     | VMs                               |
 | GET    | `/api/nodes/{id}/create-options`              | host capabilities, pools, networks, ISOs |

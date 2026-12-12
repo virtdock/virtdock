@@ -144,6 +144,17 @@ export interface MigrateBody {
 	deleteSourceDisks?: boolean;
 }
 
+/** A node's editable settings (Nodes → a node → Edit). */
+export interface NodeSettings {
+	name: string;
+	uri: string;
+	description?: string;
+	identityFile?: string;
+	migrationURI?: string;
+	/** Unset: on. */
+	autostartRetry?: boolean;
+}
+
 /** A one-time setup command for a new node (Nodes → Add node). */
 export interface NodeSetupToken {
 	token: string;
@@ -433,6 +444,8 @@ export const api = {
 		request<LogEntry[]>('GET', `/api/nodes/${enc(id)}/logs?${qs(q)}`),
 	power: (id: string, action: 'reboot' | 'poweroff') => request<void>('POST', `/api/nodes/${enc(id)}/power`, { action }),
 	reconnect: (id: string) => request<void>('POST', `/api/nodes/${enc(id)}/reconnect`, {}),
+	nodeConfig: (id: string) => request<NodeSettings>('GET', `/api/nodes/${enc(id)}/config`),
+	updateNode: (id: string, n: NodeSettings) => request<NodeSummary>('PATCH', `/api/nodes/${enc(id)}`, n),
 	addNode: (n: { name: string; uri: string; description?: string; identityFile?: string; migrationURI?: string; autostartRetry?: boolean }) =>
 		request<NodeSummary>('POST', '/api/nodes', n),
 	nodeSetupToken: () => request<NodeSetupToken>('POST', '/api/node-setup/tokens', {}),

@@ -79,6 +79,10 @@ type Summary struct {
 }
 
 type Node struct {
+	// cfg's ID, URI, Socket and IdentityFile never change; Name,
+	// Description, MigrationURI, Labels and AutostartRetry can be edited
+	// (Manager.Update) and are read under cfgMu.
+	cfgMu  sync.RWMutex
 	cfg    config.NodeConfig
 	source string
 	t      transport.Transport
@@ -153,8 +157,22 @@ func newNode(nc config.NodeConfig, source string, cfg *config.Config, bus *event
 	}, nil
 }
 
-func (n *Node) ID() string                     { return n.cfg.ID }
-func (n *Node) Config() config.NodeConfig      { return n.cfg }
+func (n *Node) ID() string { return n.cfg.ID }
+
+// Name is the node's display name.
+func (n *Node) Name() string {
+	n.cfgMu.RLock()
+	defer n.cfgMu.RUnlock()
+	return n.cfg.Name
+}
+
+// Config is the node's configuration.
+func (n *Node) Config() config.NodeConfig {
+	n.cfgMu.RLock()
+	defer n.cfgMu.RUnlock()
+	return n.cfg
+}
+
 func (n *Node) Transport() transport.Transport { return n.t }
 
 func (n *Node) capabilities() Capabilities {
@@ -163,11 +181,12 @@ func (n *Node) capabilities() Capabilities {
 }
 
 func (n *Node) Summary() Summary {
+	c := n.Config()
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	s := Summary{
-		ID: n.cfg.ID, Name: n.cfg.Name, Description: n.cfg.Description, URI: n.cfg.URI,
-		Source: n.source, Labels: n.cfg.Labels, Endpoint: n.t.Endpoint(),
+		ID: c.ID, Name: c.Name, Description: c.Description, URI: c.URI,
+		Source: n.source, Labels: c.Labels, Endpoint: n.t.Endpoint(),
 		Status: n.status, Error: n.err, Since: n.since, Info: n.info,
 		Uptime: n.uptime, Load: n.load, Capabilities: n.capabilities(),
 	}
@@ -211,7 +230,7 @@ func (n *Node) driver() (hv.Driver, error) {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	if n.drv == nil {
-		return nil, fmt.Errorf("node %s is not connected", n.cfg.Name)
+		return nil, fmt.Errorf("node %s is not connected", n.Name())
 	}
 	return n.drv, nil
 }
@@ -253,9 +272,9 @@ func (n *Node) setStatus(s Status, err error) {
 	}
 	switch s {
 	case StatusOnline:
-		n.bus.Log("info", n.cfg.ID, "virtdock", "Connected to "+n.cfg.Name)
+		n.bus.Log("info", n.cfg.ID, "virtdock", "Connected to "+n.Name())
 	case StatusError:
-		n.bus.Log("error", n.cfg.ID, "virtdock", fmt.Sprintf("%s: %s", n.cfg.Name, msg))
+		n.bus.Log("error", n.cfg.ID, "virtdock", fmt.Sprintf("%s: %s", n.Name(), msg))
 	}
 	n.bus.Publish("node", n.Summary())
 }

@@ -191,7 +191,7 @@ func levelFromPriority(p int) string {
 // only offered to plugins, which run with virtdock's own access anyway.
 func (n *Node) Exec(ctx context.Context, cmd string) ([]byte, error) {
 	if !n.capabilities().Exec {
-		return nil, fmt.Errorf("%s can't run commands (its transport has no shell)", n.cfg.Name)
+		return nil, fmt.Errorf("%s can't run commands (its transport has no shell)", n.Name())
 	}
 	return n.t.Exec(ctx, cmd)
 }
@@ -207,7 +207,7 @@ func (n *Node) Power(ctx context.Context, action string) error {
 		return fmt.Errorf("%s failed (the ssh user needs root or passwordless sudo for systemctl): %w", action, err)
 	}
 	n.expectDowntime(plannedDowntime)
-	n.bus.Log("warn", n.cfg.ID, "virtdock", fmt.Sprintf("%s requested for %s", action, n.cfg.Name))
+	n.bus.Log("warn", n.cfg.ID, "virtdock", fmt.Sprintf("%s requested for %s", action, n.Name()))
 	return nil
 }
 

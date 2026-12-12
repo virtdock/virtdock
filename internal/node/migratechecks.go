@@ -136,14 +136,14 @@ func (m *Manager) moreIssues(ctx context.Context, src, dst *Node, domain, inacti
 	var issues []PlanIssue
 	if srcErr == nil && dstErr == nil {
 		if vcpu, err := hv.ParseDomainCPU(liveXML); err == nil {
-			issues = append(issues, cpuIssues(srcCPU, dstCPU, vcpu, running, src.cfg.Name, dst.cfg.Name)...)
+			issues = append(issues, cpuIssues(srcCPU, dstCPU, vcpu, running, src.Name(), dst.Name())...)
 		}
 	}
 	if netErr == nil {
-		issues = append(issues, networkIssues(inactiveXML, nets, ifaces, dst.cfg.Name)...)
+		issues = append(issues, networkIssues(inactiveXML, nets, ifaces, dst.Name())...)
 	}
 	if dstModels != nil {
-		issues = append(issues, secLabelIssues(liveXML, dstModels, dst.cfg.Name)...)
+		issues = append(issues, secLabelIssues(liveXML, dstModels, dst.Name())...)
 	}
 	issues = append(issues, m.placementIssues(domain, dst)...)
 	return issues

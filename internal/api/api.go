@@ -101,6 +101,25 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 	mux.HandleFunc("GET /api/nodes/{id}", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
 		writeJSON(w, http.StatusOK, n.Summary())
 	}))
+	mux.HandleFunc("GET /api/nodes/{id}/config", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
+		writeJSON(w, http.StatusOK, n.Config())
+	}))
+	mux.HandleFunc("PATCH /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var nc config.NodeConfig
+		if !decode(w, r, &nc) {
+			return
+		}
+		sum, err := s.nodes.Update(r.PathValue("id"), nc)
+		if errors.Is(err, node.ErrBusy) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sum)
+	})
 	mux.HandleFunc("DELETE /api/nodes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.nodes.Remove(r.PathValue("id")); err != nil {
 			writeError(w, err)

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api } from '#lib/api.ts';
+	import { api, type NodeSettings } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
@@ -26,6 +26,39 @@
 		powerOpen = false;
 		await attempt(() => api.power(id, power!), power === 'reboot' ? 'Reboot requested' : 'Shutdown requested');
 	}
+	// Edit: name, description and connection. The ID (and so the URL)
+	// stays the same.
+	let editOpen = $state(false);
+	let edit = $state<NodeSettings & { autostartRetry: boolean }>({ name: '', uri: '', autostartRetry: true });
+	let editURI = $state('');
+	let editError = $state('');
+	let saving = $state(false);
+	async function openEdit() {
+		editError = '';
+		try {
+			const c = await api.nodeConfig(id);
+			edit = { ...c, autostartRetry: c.autostartRetry !== false };
+			editURI = c.uri;
+			editOpen = true;
+		} catch (e) {
+			toasts.push('error', (e as Error).message);
+		}
+	}
+	async function save(e: SubmitEvent) {
+		e.preventDefault();
+		saving = true;
+		editError = '';
+		try {
+			const { autostartRetry, ...rest } = edit;
+			await api.updateNode(id, { ...rest, ...(autostartRetry ? {} : { autostartRetry: false }) });
+			editOpen = false;
+			toasts.push('success', edit.uri !== editURI ? `${edit.name} saved; reconnecting` : `${edit.name} saved`);
+		} catch (err) {
+			editError = (err as Error).message;
+		}
+		saving = false;
+	}
+
 	async function remove() {
 		removeOpen = false;
 		try {
@@ -71,6 +104,9 @@
 				</button>
 			{/if}
 			{#if node.source === 'user' && session.can('admin')}
+				<button class="btn" aria-label="Edit node" title="Rename, or change how virtdock connects" onclick={openEdit}>
+					<Icon name="edit" size={16} /> <span class="hide-sm">Edit</span>
+				</button>
 				<button class="btn ghost icon" aria-label="Remove node" title="Remove node" onclick={() => (removeOpen = true)}><Icon name="trash" size={16} /></button>
 			{/if}
 		</div>
@@ -106,6 +142,47 @@
 		{/snippet}
 	</Dialog>
 
+	<Dialog bind:open={editOpen} title="Edit {node.name}">
+		<form id="edit-node" onsubmit={save}>
+			<label class="field">
+				<span>Name</span>
+				<input class="input" required bind:value={edit.name} />
+				<small>The address of this page (<code>/nodes/{id}</code>) stays the same.</small>
+			</label>
+			<label class="field">
+				<span>Description <small>(optional)</small></span>
+				<input class="input" bind:value={edit.description} />
+			</label>
+			<label class="field">
+				<span>Connection URI</span>
+				<input class="input mono" required bind:value={edit.uri} autocapitalize="off" autocomplete="off" spellcheck="false" />
+				{#if edit.uri !== editURI}<small>Saving reconnects to the node; its VMs keep running.</small>{/if}
+			</label>
+			<details>
+				<summary class="muted">Advanced</summary>
+				<label class="field" style="margin-top:.75rem">
+					<span>SSH identity file</span>
+					<input class="input mono" bind:value={edit.identityFile} placeholder="~/.ssh/id_ed25519" />
+					<small>ssh-agent, default keys and virtdock's own key are tried automatically.</small>
+				</label>
+				<label class="field">
+					<span>Migration URI</span>
+					<input class="input mono" bind:value={edit.migrationURI} placeholder="qemu+ssh://host/system" />
+					<small>How other libvirt hosts reach this node when migrating VMs to it.</small>
+				</label>
+				<label class="check">
+					<input type="checkbox" bind:checked={edit.autostartRetry} />
+					<span>Start VMs that didn't start at boot <small class="muted">— when their storage (NFS) wasn't mounted yet</small></span>
+				</label>
+			</details>
+			{#if editError}<div class="alert">{editError}</div>{/if}
+		</form>
+		{#snippet footer()}
+			<button class="btn" onclick={() => (editOpen = false)}>Cancel</button>
+			<button class="btn primary" form="edit-node" type="submit" disabled={saving}>Save</button>
+		{/snippet}
+	</Dialog>
+
 	<Dialog bind:open={removeOpen} title="Remove {node.name}?">
 		<p style="margin:0">virtdock will stop managing this node. Nothing on the host is changed.</p>
 		{#snippet footer()}
@@ -118,6 +195,12 @@
 <style>
 	.title {
 		min-width: 0;
+	}
+	details {
+		margin-bottom: 0.9rem;
+	}
+	summary {
+		cursor: pointer;
 	}
 	.sub {
 		margin-top: 0.4rem;

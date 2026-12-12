@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -64,7 +66,7 @@ func (m *Manager) runningElsewhere(node, uuid string) string {
 		}
 		for _, d := range n.Domains() {
 			if d.UUID == uuid && (d.State == "running" || d.State == "paused") {
-				return n.cfg.Name
+				return n.Name()
 			}
 		}
 	}
@@ -203,9 +205,121 @@ func (m *Manager) Remove(id string) error {
 	m.mu.Unlock()
 	n.cancel()
 	n.t.Close()
-	m.bus.Log("info", id, "virtdock", "Node "+n.cfg.Name+" removed")
+	m.bus.Log("info", id, "virtdock", "Node "+n.Name()+" removed")
 	m.bus.Publish("node.removed", map[string]string{"id": id})
 	return m.persist()
+}
+
+// ErrBusy: the node is in a running job, such as a migration.
+var ErrBusy = errors.New("busy")
+
+// busyError says which job; errors.Is(err, ErrBusy) matches it.
+type busyError struct{ msg string }
+
+func (e busyError) Error() string        { return e.msg }
+func (e busyError) Is(target error) bool { return target == ErrBusy }
+
+// Update changes a node's settings; its ID, and so its URL, placement
+// rules and history, stay. Name, description, migration URI and the
+// autostart retry change in place; a new URI or identity file reconnects
+// it (not while a migration on it runs).
+func (m *Manager) Update(id string, u config.NodeConfig) (Summary, error) {
+	m.mu.RLock()
+	n, ok := m.nodes[id]
+	m.mu.RUnlock()
+	if !ok {
+		return Summary{}, ErrNotFound
+	}
+	if n.source == "config" {
+		return Summary{}, errors.New("node is defined in the config file; change it there")
+	}
+	old := n.Config()
+	if u.URI == "" {
+		u.URI = old.URI
+	}
+	if u.Name = strings.TrimSpace(u.Name); u.Name == "" {
+		u.Name = u.URI
+	}
+	if _, err := transport.ParseURI(u.URI); err != nil {
+		return Summary{}, err
+	}
+	if m.nameTaken(id, u.Name) {
+		return Summary{}, fmt.Errorf("another node is called %s", u.Name)
+	}
+	next := old
+	next.Name, next.Description, next.MigrationURI, next.AutostartRetry = u.Name, strings.TrimSpace(u.Description), strings.TrimSpace(u.MigrationURI), u.AutostartRetry
+	next.URI, next.IdentityFile = u.URI, strings.TrimSpace(u.IdentityFile)
+
+	if next.URI == old.URI && next.IdentityFile == old.IdentityFile {
+		n.cfgMu.Lock()
+		n.cfg = next
+		n.cfgMu.Unlock()
+	} else if err := m.reconnect(n, next); err != nil {
+		return Summary{}, err
+	}
+	if err := m.persist(); err != nil {
+		return Summary{}, err
+	}
+	msg := "Node " + next.Name + " changed"
+	if old.Name != next.Name {
+		msg = "Node " + old.Name + " renamed to " + next.Name
+	}
+	m.bus.Log("info", id, "virtdock", msg)
+	cur, err := m.Get(id)
+	if err != nil {
+		return Summary{}, err
+	}
+	sum := cur.Summary()
+	m.bus.Publish("node", sum)
+	return sum, nil
+}
+
+// nameTaken reports whether a node other than id has this name.
+func (m *Manager) nameTaken(id, name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for oid, n := range m.nodes {
+		if oid != id && strings.EqualFold(n.Name(), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// reconnect replaces a node by one with a new connection, in the same
+// place, with the metric history it had.
+func (m *Manager) reconnect(old *Node, nc config.NodeConfig) error {
+	m.jobsMu.Lock()
+	for _, j := range m.jobs {
+		if j.Status == "running" && (j.Node == nc.ID || j.Target == nc.ID) {
+			m.jobsMu.Unlock()
+			return busyError{fmt.Sprintf("%q is running on %s; change the connection when it's done", j.Title, old.Name())}
+		}
+	}
+	m.jobsMu.Unlock()
+	n, err := newNode(nc, old.source, m.cfg, m.bus)
+	if err != nil {
+		return err
+	}
+	n.hooks = m.hooks
+	old.mu.RLock()
+	n.history = slices.Clone(old.history)
+	n.vmHist = maps.Clone(old.vmHist)
+	old.mu.RUnlock()
+	ctx, cancel := context.WithCancel(m.ctx)
+	n.cancel = cancel
+	m.mu.Lock()
+	if m.nodes[nc.ID] != old {
+		m.mu.Unlock()
+		cancel()
+		return ErrNotFound // removed meanwhile
+	}
+	m.nodes[nc.ID] = n
+	m.mu.Unlock()
+	old.cancel()
+	old.t.Close()
+	go n.run(ctx)
+	return nil
 }
 
 func (m *Manager) persist() error {
@@ -213,7 +327,7 @@ func (m *Manager) persist() error {
 	var user []config.NodeConfig
 	for _, id := range m.order {
 		if n := m.nodes[id]; n.source == "user" {
-			user = append(user, n.cfg)
+			user = append(user, n.Config())
 		}
 	}
 	m.mu.RUnlock()
@@ -459,8 +573,8 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 		if err := m.checkPlacement(domain, dst); err != nil {
 			return Job{}, err
 		}
-		destName = dst.cfg.Name
-		if destURI = dst.cfg.MigrationURI; destURI == "" {
+		destName = dst.Name()
+		if destURI = dst.Config().MigrationURI; destURI == "" {
 			if destURI, err = dst.t.Endpoint().MigrationURI(); err != nil {
 				return Job{}, err
 			}
@@ -495,9 +609,9 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 	if cold && dst == nil {
 		return Job{}, errors.New("copying the disks of a shut-off VM needs a target node in virtdock, not a destination URI")
 	}
-	title := fmt.Sprintf("Migrate %s: %s → %s", domain, src.cfg.Name, destName)
+	title := fmt.Sprintf("Migrate %s: %s → %s", domain, src.Name(), destName)
 	if cold {
-		title = fmt.Sprintf("Move %s with its disks: %s → %s", domain, src.cfg.Name, destName)
+		title = fmt.Sprintf("Move %s with its disks: %s → %s", domain, src.Name(), destName)
 	}
 	meta := func(j *Job) {
 		j.Domain = domain
@@ -533,7 +647,7 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 			c.Report("finishing", "Finishing on "+destName, 0, 0)
 			m.afterMigrate(ctx, dst, domain, cur, cold, opts.Persistent)
 			if req.DeleteSourceDisks {
-				c.Report("finishing", "Deleting the disks on "+src.cfg.Name, 0, 0)
+				c.Report("finishing", "Deleting the disks on "+src.Name(), 0, 0)
 				m.deleteSourceDisks(ctx, src, domain, srcVols)
 			}
 		}
@@ -601,22 +715,22 @@ func (m *Manager) afterMigrate(ctx context.Context, dst *Node, domain string, wa
 	if err != nil {
 		msg := fmt.Sprintf("%s was migrated, but the target is unreachable to finish up: %v", domain, err)
 		m.bus.Log("warn", dst.cfg.ID, "virtdock", msg)
-		m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.cfg.Name, msg)
+		m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.Name(), msg)
 		return
 	}
 	if cold {
 		if err := ddrv.DomainAction(ctx, domain, "forceoff"); err != nil {
-			msg := fmt.Sprintf("%s was copied but is still paused on %s; turn it off: %v", domain, dst.cfg.Name, err)
+			msg := fmt.Sprintf("%s was copied but is still paused on %s; turn it off: %v", domain, dst.Name(), err)
 			m.bus.Log("warn", dst.cfg.ID, "virtdock", msg)
-			m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.cfg.Name, msg)
+			m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.Name(), msg)
 		}
 	}
 	if persistent && was.Autostart {
 		if ext, err := hv.Ext(ddrv); err == nil {
 			if err := ext.SetAutostart(ctx, domain, true); err != nil {
-				msg := fmt.Sprintf("couldn't turn on autostart for %s on %s: %v", domain, dst.cfg.Name, err)
+				msg := fmt.Sprintf("couldn't turn on autostart for %s on %s: %v", domain, dst.Name(), err)
 				m.bus.Log("warn", dst.cfg.ID, "virtdock", msg)
-				m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.cfg.Name, msg)
+				m.notifyBackground(dst.cfg.ID, notifications.Subject{Type: "vm", Name: domain}, domain+" needs a look after moving to "+dst.Name(), msg)
 			}
 		}
 	}

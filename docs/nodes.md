@@ -46,6 +46,12 @@ To prepare a new host step by step (OS, libvirt, user, SSH key), see
   - TPM needs `swtpm`.
   - UEFI / Secure Boot needs OVMF / AAVMF firmware.
   - virtiofs needs `virtiofsd`; virtiofs also switches the VM to shared memory.
+- Shared directories (VM → Shared directories) come from a host directory or from a storage
+  pool. An NFS share added as a `netfs` pool is mounted by libvirt at boot, so it's the way to
+  share NAS storage with a VM; turn on the pool's autostart, and with "start VMs that didn't
+  start at boot" virtdock also waits for it. S3, CephFS or SMB: mount them on the host
+  (`rclone mount`, `s3fs`, `mount -t ceph`, `mount -t cifs`) and share the mount point, or mount
+  them inside the VM.
 - Internal snapshots need qcow2 disks and don't work with UEFI VMs that use raw NVRAM. For those,
   virtdock takes external snapshots instead (overlay files next to each disk, and a memory file
   next to the first disk while the VM runs). Revert and delete work for both kinds.

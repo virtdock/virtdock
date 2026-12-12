@@ -140,17 +140,17 @@ func (m *Manager) CPUChoices(ctx context.Context, nodeID, arch, machine string) 
 	var known []hv.HostCPU
 	for i, r := range results {
 		if r.err != nil {
-			out.Unknown = append(out.Unknown, r.node.cfg.Name)
+			out.Unknown = append(out.Unknown, r.node.Name())
 			continue
 		}
 		known = append(known, r.cpu)
-		out.Hosts = append(out.Hosts, HostCPUInfo{Node: r.node.cfg.Name, Model: r.cpu.Model, Vendor: r.cpu.Vendor})
+		out.Hosts = append(out.Hosts, HostCPUInfo{Node: r.node.Name(), Model: r.cpu.Model, Vendor: r.cpu.Vendor})
 		if r.node == n {
 			own = &results[i].cpu
 		}
 	}
 	if own == nil {
-		return out, fmt.Errorf("could not read the CPU of %s", n.cfg.Name)
+		return out, fmt.Errorf("could not read the CPU of %s", n.Name())
 	}
 	for _, mdl := range own.Models {
 		if mdl.Usable != "yes" || mdl.Deprecated {
@@ -159,7 +159,7 @@ func (m *Manager) CPUChoices(ctx context.Context, nodeID, arch, machine string) 
 		c := CPUChoice{Name: mdl.Name, Nodes: []string{}}
 		for _, r := range results {
 			if r.err == nil && usableOn(r.cpu, mdl.Name) {
-				c.Nodes = append(c.Nodes, r.node.cfg.Name)
+				c.Nodes = append(c.Nodes, r.node.Name())
 			}
 		}
 		c.All = len(c.Nodes) == len(known)
@@ -184,13 +184,13 @@ func (m *Manager) CheckCPUModel(ctx context.Context, nodeID, arch, machine, mode
 	}
 	c, err := hostCPU(ctx, n, arch, machine)
 	if err != nil {
-		return fmt.Errorf("could not read the CPU of %s: %w", n.cfg.Name, err)
+		return fmt.Errorf("could not read the CPU of %s: %w", n.Name(), err)
 	}
 	switch u, known := c.Usable(model); {
 	case !known:
-		return fmt.Errorf("%s's QEMU doesn't know CPU model %q", n.cfg.Name, model)
+		return fmt.Errorf("%s's QEMU doesn't know CPU model %q", n.Name(), model)
 	case u != "yes":
-		return fmt.Errorf("%s's CPU (%s) can't run CPU model %s", n.cfg.Name, c.Model, model)
+		return fmt.Errorf("%s's CPU (%s) can't run CPU model %s", n.Name(), c.Model, model)
 	}
 	return nil
 }

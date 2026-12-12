@@ -83,7 +83,7 @@ func (m *Manager) MachineChoices(ctx context.Context, nodeID, domain string) (Ma
 	var wg sync.WaitGroup
 	for i, o := range nodes {
 		wg.Go(func() {
-			r := result{name: o.cfg.Name}
+			r := result{name: o.Name()}
 			defer func() { results[i] = r }()
 			ox, err := o.Ext()
 			if err != nil {
@@ -124,7 +124,7 @@ func (m *Manager) MachineChoices(ctx context.Context, nodeID, domain string) (Ma
 		}
 	}
 	if own == nil {
-		return out, fmt.Errorf("could not read the machine types of %s", n.cfg.Name)
+		return out, fmt.Errorf("could not read the machine types of %s", n.Name())
 	}
 	slices.SortFunc(own, func(a, b string) int {
 		return compareVersions(strings.TrimPrefix(b, family), strings.TrimPrefix(a, family))

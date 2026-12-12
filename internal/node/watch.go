@@ -228,7 +228,7 @@ func (n *Node) readJournal(ctx context.Context) {
 			n.journalWarned = true
 			n.hooks.raise(notifications.Input{
 				Kind: "journal-access", Severity: notifications.Warning, Node: n.cfg.ID, Subject: notifications.Subject{Type: "node", Name: n.cfg.ID},
-				Title:   "virtdock can't read the libvirt log on " + n.cfg.Name,
+				Title:   "virtdock can't read the libvirt log on " + n.Name(),
 				Message: "So it can't tell you when VMs or pools fail to start there. Add the SSH user to the systemd-journal group on the node (sudo usermod -aG systemd-journal <user>).",
 			})
 		}
@@ -278,7 +278,7 @@ func (n *Node) checkUnreachable(now time.Time, cause error) {
 	}
 	nt, ok := n.hooks.raise(notifications.Input{
 		Kind: "node-unreachable", Severity: notifications.Error, Node: n.cfg.ID, Subject: notifications.Subject{Type: "node", Name: n.cfg.ID},
-		Title: "Can't reach " + n.cfg.Name, Message: msg, At: n.errSince,
+		Title: "Can't reach " + n.Name(), Message: msg, At: n.errSince,
 	})
 	if ok {
 		n.mu.Lock()

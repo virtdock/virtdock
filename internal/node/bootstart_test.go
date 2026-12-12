@@ -200,6 +200,15 @@ func TestPoolsOf(t *testing.T) {
 	}
 }
 
+func TestPoolsOfSharedDirectory(t *testing.T) {
+	pools := []bootPool{{name: "nas", path: "/mnt/nas"}, {name: "media", path: "/srv/media"}}
+	xml := `<domain><devices><filesystem type="mount"><driver type="virtiofs"/><source dir="/srv/media/films"/><target dir="films"/></filesystem>` +
+		`<filesystem type="mount"><source dir="/home/share"/><target dir="home"/></filesystem></devices></domain>`
+	if got := poolsOf(xml, pools); !slices.Equal(got, []string{"media"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
 func TestRetryAfterBootOnlyRecentAndWhenOn(t *testing.T) {
 	now := time.Now()
 	off := false
