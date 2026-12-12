@@ -29,6 +29,7 @@
 	// Edit: name, description and connection. The ID (and so the URL)
 	// stays the same.
 	let editOpen = $state(false);
+	const fromConfig = $derived(node?.source === 'config');
 	let edit = $state<NodeSettings & { autostartRetry: boolean }>({ name: '', uri: '', autostartRetry: true });
 	let editURI = $state('');
 	let editError = $state('');
@@ -103,10 +104,12 @@
 					<Icon name="power" size={16} /> <span class="hide-sm">Shut down</span>
 				</button>
 			{/if}
-			{#if node.source === 'user' && session.can('admin')}
+			{#if session.can('admin')}
 				<button class="btn" aria-label="Edit node" title="Rename, or change how virtdock connects" onclick={openEdit}>
 					<Icon name="edit" size={16} /> <span class="hide-sm">Edit</span>
 				</button>
+			{/if}
+			{#if node.source === 'user' && session.can('admin')}
 				<button class="btn ghost icon" aria-label="Remove node" title="Remove node" onclick={() => (removeOpen = true)}><Icon name="trash" size={16} /></button>
 			{/if}
 		</div>
@@ -144,6 +147,18 @@
 
 	<Dialog bind:open={editOpen} title="Edit {node.name}">
 		<form id="edit-node" onsubmit={save}>
+			{#if fromConfig}
+				<div class="alert info">
+					<Icon name="info" />
+					<div>
+						{node.name} is defined in virtdock's config file (with Helm: <code>config.nodes</code> in your values), so it's changed
+						there. To manage it here instead, remove it from the config, restart virtdock, and add it again under
+						<strong>Nodes → Add node</strong> with the name <code>{id}</code> first, so its address, placement rules and
+						history stay; then rename it here.
+					</div>
+				</div>
+			{/if}
+			<fieldset disabled={fromConfig}>
 			<label class="field">
 				<span>Name</span>
 				<input class="input" required bind:value={edit.name} />
@@ -175,11 +190,12 @@
 					<span>Start VMs that didn't start at boot <small class="muted">— when their storage (NFS) wasn't mounted yet</small></span>
 				</label>
 			</details>
+			</fieldset>
 			{#if editError}<div class="alert">{editError}</div>{/if}
 		</form>
 		{#snippet footer()}
-			<button class="btn" onclick={() => (editOpen = false)}>Cancel</button>
-			<button class="btn primary" form="edit-node" type="submit" disabled={saving}>Save</button>
+			<button class="btn" onclick={() => (editOpen = false)}>{fromConfig ? 'Close' : 'Cancel'}</button>
+			{#if !fromConfig}<button class="btn primary" form="edit-node" type="submit" disabled={saving}>Save</button>{/if}
 		{/snippet}
 	</Dialog>
 
@@ -198,6 +214,15 @@
 	}
 	details {
 		margin-bottom: 0.9rem;
+	}
+	fieldset {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+	}
+	.alert.info {
+		margin-bottom: 1rem;
 	}
 	summary {
 		cursor: pointer;

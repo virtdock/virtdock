@@ -82,6 +82,10 @@ httpRoute:
     - virtdock.example.com
 ```
 
+Nodes in `config.nodes` are fixed: change or remove them in the values. Nodes added in the UI
+(**Nodes → Add node**) are stored in `/data` and can be renamed or removed there. You only need
+`config.nodes` if you want the node list in Git.
+
 ```sh
 helm upgrade --install virtdock oci://ghcr.io/virtdock/helm/virtdock \
   --namespace virtdock -f values.yaml
