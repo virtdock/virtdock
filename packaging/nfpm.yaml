@@ -25,6 +25,16 @@ contents:
     expand: true
     file_info:
       mode: 0755
+  # virtdock-node for the nodes virtdock sets up (Nodes -> Add node), which
+  # can have another CPU than this machine.
+  - src: bin/virtdock-node_linux_amd64
+    dst: /usr/lib/virtdock/virtdock-node_linux_amd64
+    file_info:
+      mode: 0755
+  - src: bin/virtdock-node_linux_arm64
+    dst: /usr/lib/virtdock/virtdock-node_linux_arm64
+    file_info:
+      mode: 0755
   - src: deploy/systemd/virtdock.service
     dst: /usr/lib/systemd/system/virtdock.service
     file_info:

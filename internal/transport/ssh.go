@@ -212,6 +212,9 @@ func (t *sshTransport) authMethods(h hop) ([]ssh.AuthMethod, func()) {
 		files = append([]string{config.ExpandHome(t.opts.IdentityFile)}, files...)
 	}
 	files = append(files, t.opts.IdentityFiles...)
+	if t.opts.DataDir != "" {
+		files = append(files, OwnKeyFile(t.opts.DataDir))
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, n := range []string{"id_ed25519", "id_ecdsa", "id_rsa"} {
 			files = append(files, filepath.Join(home, ".ssh", n))

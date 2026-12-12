@@ -1,7 +1,53 @@
 # Setting up a new node
 
-This guide takes a bare machine to a libvirt host that virtdock can manage. It covers Debian,
-Ubuntu and Fedora. Other distributions work the same way, but their package names differ.
+## The quick way: one command
+
+On Debian, Ubuntu, Fedora, RHEL, Rocky, Alma or Arch Linux and their derivatives (such as
+CachyOS, Manjaro and EndeavourOS), on amd64 or arm64, virtdock does steps 3 to 7 and 10 for you:
+
+1. Install the OS (step 2) and turn on virtualization in the BIOS (step 1).
+2. In virtdock, go to **Nodes → Add node → Set up a new machine** and click **Get the command**.
+3. Paste the command in a terminal on the new machine, as a user who can use `sudo`:
+
+   ```sh
+   # on the node
+   curl -fsSL http://virtdock.lan:8080/api/node-setup/script | sudo sh -s -- --token 3f9c…
+   ```
+
+It downloads `virtdock-node` from virtdock, shows what it will do and asks before it does it:
+
+- installs QEMU/KVM, libvirt, UEFI (OVMF) and TPM (swtpm) support and the NFS client;
+- starts libvirt at boot (on Fedora and RHEL, the per-driver sockets and `virtqemud`);
+- creates the NAT network `default` and the storage pool `default` (`/var/lib/libvirt/images`);
+- creates the user `virtdock` (no password; groups `libvirt` and the system-log group) and
+  puts virtdock's own SSH key in its `authorized_keys`;
+- lets that user run `firewall-cmd` and `systemctl reboot` / `poweroff` with sudo, nothing else
+  (skip it with `--no-sudoers`);
+- on SELinux hosts, lets VMs use disks on NFS (`virt_use_nfs`);
+- checks that `virtdock` reaches libvirt, then adds the node to virtdock, trusting the SSH
+  host keys it reports.
+
+Steps that are done already are skipped, so it's safe to run again. The dialog shows the node as
+soon as it's added. The command works once and for an hour.
+
+When it's done, `~/virtdock-node-setup.md` lists what it did and what's left to do: a
+[bridge to the LAN](#8-optional-a-bridge-to-the-lan) (not done for you, as it changes how the
+machine itself connects), firewalld on Debian/Ubuntu, BIOS settings, and anything that failed.
+The output of every command is in `/var/log/virtdock-node.log`.
+
+`virtdock-node check` shows what setup would do without changing anything. Without virtdock's
+command, run it with `--key "ssh-ed25519 AAAA…"` (virtdock's key: **Add node → Connect a host
+that's ready → virtdock's SSH key**) and add the node yourself; `virtdock-node --help` lists the
+options.
+
+virtdock serves `virtdock-node` from next to its own binary (the packages and the image include
+it), and otherwise downloads it from its GitHub release once, checked against `SHA256SUMS`. With
+a self-signed certificate, the command trusts only that certificate (`--pinnedpubkey`).
+
+## By hand
+
+The rest of this guide does the same by hand, explained step by step. It covers Debian, Ubuntu
+and Fedora. Other distributions work the same way, but their package names differ.
 
 The steps (the commands use a few [variables](#variables-used-in-the-commands) you set once):
 
@@ -293,6 +339,12 @@ An empty list (no error) is what you want.
 
 virtdock logs in to the node with an SSH key: the **private** key stays with virtdock, and the
 **public** key goes on the node. You make one key pair and reuse it for every node.
+
+virtdock has a key pair of its own already: it creates `<dataDir>/ssh/id_ed25519` at its first
+start and always tries it. The easiest is to put its public key on the node: copy it from
+**Nodes → Add node → Connect a host that's ready → virtdock's SSH key** and go on with
+[Install the public key on the node](#install-the-public-key-on-the-node). The rest of this step
+is for when you want your own key instead.
 
 ### Adding a node to a virtdock that already manages others?
 

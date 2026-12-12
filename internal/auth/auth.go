@@ -443,7 +443,11 @@ func (s *Service) userFromRequest(r *http.Request) *User {
 func isPublic(path string) bool {
 	return path == "/api/healthz" || path == "/api/auth/config" ||
 		path == "/api/auth/login" || path == "/api/auth/logout" ||
-		strings.HasPrefix(path, "/api/auth/oauth/")
+		strings.HasPrefix(path, "/api/auth/oauth/") ||
+		// A machine being set up as a node (its own one-time code is checked
+		// by the api package).
+		path == "/api/node-setup/script" || path == "/api/node-setup/key" ||
+		path == "/api/node-setup/enroll" || strings.HasPrefix(path, "/api/node-setup/bin/")
 }
 
 // Paths a pending user may use: their own account, signing out, claiming

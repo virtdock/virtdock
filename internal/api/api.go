@@ -40,6 +40,8 @@ type Server struct {
 	rt      *plugin.Runtime
 	notes   *notifications.Store
 	version string
+	sshKey  string      // virtdock's own public key (nodesetup.go)
+	setup   setupTokens // one-time codes of setup commands
 }
 
 // New builds the full HTTP handler: API, auth and the static web UI.
@@ -56,6 +58,7 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 	})
 	mux.HandleFunc("GET /api/info", s.handleInfo)
 	s.notificationRoutes(mux)
+	s.nodeSetupRoutes(mux)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
 	mux.HandleFunc("GET /api/jobs", func(w http.ResponseWriter, r *http.Request) {

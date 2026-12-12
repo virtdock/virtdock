@@ -62,7 +62,7 @@ dev: ## Backend on :8080 + Vite with hot reload on :5173 (config: ./config.yaml)
 
 # Uses ./config.yaml (git-ignored; missing or empty = defaults, no nodes).
 # Nodes added or removed in the UI are saved in that file.
-dev-backend: ## Run only the Go backend for development.
+dev-backend: node-cli ## Run only the Go backend for development.
 	@go run -tags noweb ./cmd/virtdock --config config.yaml --writable-config --debug
 
 dev-web: $(WEB_DIR)/node_modules ## Run only the Vite dev server.
@@ -73,13 +73,26 @@ icons: ## Regenerate the favicon and app icons from web/src/lib/brand.ts (needs 
 	@cd $(WEB_DIR) && node scripts/icons.mjs
 
 ##@ Build
-.PHONY: all build build-pam web build-go
+.PHONY: all build build-pam web build-go node-cli
 all: build
 
-build: web ## Build bin/virtdock: one static binary with the UI embedded.
+build: web node-cli ## Build bin/virtdock: one static binary with the UI embedded.
 	@printf "$(CYAN)Building bin/virtdock $(VERSION)...$(RESET)\n"
 	@CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/virtdock ./cmd/virtdock
 	@printf "$(GREEN)✓ Built $(BOLD)bin/virtdock$(RESET)\n"
+
+# virtdock-node, the command that sets up a new node. virtdock serves it to
+# the machines it sets up from next to its own binary, /usr/lib/virtdock or
+# ./bin, and otherwise downloads it from its GitHub release.
+NODE_CLI_ARCHES := amd64 arm64
+NODE_CLI_DIR ?= bin
+
+node-cli: ## Build virtdock-node (node setup) for linux amd64 and arm64 into bin/.
+	@for arch in $(NODE_CLI_ARCHES); do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags '$(LDFLAGS)' \
+			-o $(NODE_CLI_DIR)/virtdock-node_linux_$$arch ./cmd/virtdock-node || exit 1; \
+	done
+	@printf "$(GREEN)✓ Built $(BOLD)$(NODE_CLI_DIR)/virtdock-node_linux_*$(RESET)\n"
 
 build-pam: web ## Build bin/virtdock with PAM login (cgo + libpam headers).
 	@printf "$(CYAN)Building bin/virtdock with PAM...$(RESET)\n"
@@ -193,7 +206,7 @@ PKG_ARCH ?= $(shell go env GOARCH)
 PKG_VERSION ?= $(if $(filter v%,$(VERSION)),$(patsubst v%,%,$(VERSION)),0.0.0-dev)
 
 .PHONY: packages
-packages: install-nfpm ## Build .deb and .rpm into dist/ from BINARY (a linux PAM build: make build-pam).
+packages: install-nfpm node-cli ## Build .deb and .rpm into dist/ from BINARY (a linux PAM build: make build-pam).
 	@test -x $(BINARY) || { printf "$(RED)✗ $(BINARY) missing; run make build-pam on Linux$(RESET)\n"; exit 1; }
 	@mkdir -p dist
 	@for p in deb rpm; do \
@@ -328,7 +341,7 @@ $(NFPM_BIN): | $(LOCALBIN)
 ##@ Clean
 .PHONY: clean clean-tools
 clean: ## Remove build output (keeps bin/tools).
-	@rm -rf bin/virtdock bin/helm-template dist $(WEB_DIR)/build $(WEB_DIR)/.svelte-kit coverage.out coverage.html
+	@rm -rf bin/virtdock bin/virtdock-node_* bin/helm-template dist $(WEB_DIR)/build $(WEB_DIR)/.svelte-kit coverage.out coverage.html
 	@printf "$(GREEN)✓ Clean$(RESET)\n"
 
 clean-tools: ## Remove the tools in bin/tools.

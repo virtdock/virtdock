@@ -16,6 +16,7 @@ name: Release
 #   oci://ghcr.io/virtdock/helm/virtdock             chart 1.2.3, appVersion 1.2.3
 #   virtdock-1.2.3-<os>-<arch>.tar.gz                release assets
 #   virtdock_1.2.3_<arch>.deb, virtdock-1.2.3-1.<arch>.rpm
+#   virtdock-node_linux_<arch>                       node setup, served by virtdock
 #
 # A tag with a suffix (v1.2.3-rc.1) is a pre-release: no :latest or :1.2 image
 # tag, and the GitHub release is marked as a pre-release.
@@ -288,6 +289,9 @@ jobs:
             cp LICENSE README.md config.example.yaml deploy/systemd/virtdock.service "build/$name/"
             tar -C build -czf "dist/$name.tar.gz" "$name"
           done
+          # virtdock-node: virtdock serves it to the nodes it sets up, and
+          # downloads it from here when it has no copy of its own.
+          make node-cli NODE_CLI_DIR=dist VERSION="$VERSION"
 
       - uses: actions/download-artifact@v8
         with:

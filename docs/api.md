@@ -43,6 +43,11 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | WS     | `/api/nodes/{id}/terminal`                    | PTY shell                         |
 | GET    | `/api/notifications`                          | problems that need someone to act (the bell), open first |
 | POST   | `/api/notifications/{id}/dismiss`, `/api/notifications/dismiss-all` | operator: dismiss for everyone; it reopens if it happens again. Plugin tokens may pass `{by}` to name the user |
+| POST   | `/api/node-setup/tokens`                      | admin: a one-time setup command for a new node (`token`, `expires`, `publicKey`, `pin`) |
+| GET    | `/api/ssh-key`                                | admin: virtdock's own public SSH key |
+| GET    | `/api/node-setup/script`, `/api/node-setup/bin/virtdock-node_linux_{amd64,arm64}` | no sign-in: the setup script and `virtdock-node` it downloads |
+| GET    | `/api/node-setup/key?token=`                  | with a setup code: virtdock's public key |
+| POST   | `/api/node-setup/enroll`                      | with a setup code (once): `{token, name, address, port, user, hostKeys, os}`; trusts the host keys and adds the node |
 | GET    | `/api/events`                                 | SSE: `nodes`, `node`, `log`, `job`, `domain`, `notification` |
 | GET    | `/api/logs`                                   | activity log, merged with journal warnings for admins |
 | GET    | `/api/auth/config`, `/api/auth/me`            | sign-in options (`setup`: no admin yet), the signed-in user and role |

@@ -144,6 +144,19 @@ export interface MigrateBody {
 	deleteSourceDisks?: boolean;
 }
 
+/** A one-time setup command for a new node (Nodes → Add node). */
+export interface NodeSetupToken {
+	token: string;
+	expires: string;
+	/** virtdock's own SSH key, which the command installs on the node. */
+	publicKey: string;
+	/** The configured baseURL, if any; else the browser's address is used. */
+	baseURL: string;
+	selfSigned: boolean;
+	/** A self-signed certificate's key, for curl --pinnedpubkey. */
+	pin?: string;
+}
+
 /** Something that went wrong and needs someone to act (the bell). */
 export interface Notification {
 	id: string;
@@ -422,6 +435,8 @@ export const api = {
 	reconnect: (id: string) => request<void>('POST', `/api/nodes/${enc(id)}/reconnect`, {}),
 	addNode: (n: { name: string; uri: string; description?: string; identityFile?: string; migrationURI?: string; autostartRetry?: boolean }) =>
 		request<NodeSummary>('POST', '/api/nodes', n),
+	nodeSetupToken: () => request<NodeSetupToken>('POST', '/api/node-setup/tokens', {}),
+	sshKey: () => request<{ publicKey: string }>('GET', '/api/ssh-key'),
 	removeNode: (id: string) => request<void>('DELETE', `/api/nodes/${enc(id)}`),
 	logs: (limit = 50) => request<LogEntry[]>('GET', `/api/logs?limit=${limit}`),
 	jobs: () => request<Job[]>('GET', '/api/jobs'),

@@ -23,6 +23,7 @@ import (
 	"github.com/virtdock/virtdock/internal/node"
 	"github.com/virtdock/virtdock/internal/notifications"
 	"github.com/virtdock/virtdock/internal/plugin"
+	"github.com/virtdock/virtdock/internal/transport"
 	"github.com/virtdock/virtdock/web"
 )
 
@@ -108,6 +109,13 @@ func run() error {
 		ui = os.DirFS(*webDir)
 	}
 	apiOpts := []api.Option{api.WithNotifications(notes)}
+	// virtdock's own SSH key: offered to every node, and installed on new
+	// ones by their setup command (Nodes → Add node).
+	if pub, err := transport.EnsureOwnKey(cfg.DataDir); err != nil {
+		slog.Warn("no SSH key of virtdock's own; setup commands for new nodes are off", "err", err)
+	} else {
+		apiOpts = append(apiOpts, api.WithSSHKey(pub))
+	}
 	var rt *plugin.Runtime
 	if !cfg.Plugins.Disabled {
 		rt = plugin.NewRuntime(cfg, mgr, version)

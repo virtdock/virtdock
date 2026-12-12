@@ -23,6 +23,10 @@ var adminRoutes = map[string]bool{
 	// Nodes: adding one makes virtdock connect wherever it is told.
 	"POST /api/nodes":        true,
 	"DELETE /api/nodes/{id}": true,
+	// A setup command adds a node too; virtdock's public key isn't secret,
+	// but only admins have a use for it.
+	"POST /api/node-setup/tokens": true,
+	"GET /api/ssh-key":            true,
 	// The host itself.
 	"POST /api/nodes/{id}/power":   true,
 	"GET /api/nodes/{id}/terminal": true,
@@ -90,7 +94,7 @@ func authorize(mux *http.ServeMux) http.Handler {
 		_, pattern := mux.Handler(r)
 		path := r.URL.Path
 		if !strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/api/auth/") ||
-			strings.HasPrefix(path, "/api/users") || path == "/api/healthz" || pattern == "/api/" {
+			strings.HasPrefix(path, "/api/users") || path == "/api/healthz" || pattern == "/api/" || isNodeSetupPublic(path) {
 			mux.ServeHTTP(w, r)
 			return
 		}

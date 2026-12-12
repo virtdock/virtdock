@@ -24,6 +24,11 @@ COPY . .
 COPY --from=web /src/web/build ./web/build
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/virtdock ./cmd/virtdock
+# virtdock-node, which virtdock serves to the nodes it sets up, for both CPUs.
+RUN for arch in amd64 arm64; do \
+      CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+        -o /out/virtdock-node_linux_$arch ./cmd/virtdock-node || exit 1; \
+    done
 # Created here because the runtime image has no shell: a volume mounted on
 # /data starts out with this owner, so the nonroot user can write to it.
 RUN mkdir -p /out/data
@@ -36,7 +41,7 @@ LABEL org.opencontainers.image.title="virtdock" \
       org.opencontainers.image.source="https://github.com/virtdock/virtdock" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}"
-COPY --from=build /out/virtdock /usr/local/bin/virtdock
+COPY --from=build /out/virtdock /out/virtdock-node_linux_amd64 /out/virtdock-node_linux_arm64 /usr/local/bin/
 COPY --from=build --chown=65532:65532 /out/data /data
 ENV VIRTDOCK_LISTEN=:8080 \
     VIRTDOCK_CONFIG=/etc/virtdock/virtdock.yaml \
