@@ -27,7 +27,10 @@ func TestHelperCommand(t *testing.T) {
 	monolithic, modular := filepath.Join(dir, "libvirt-sock"), filepath.Join(dir, "virtqemud-sock")
 	run := func() (string, error) {
 		c := exec.Command("/bin/sh", "-c", helperCommand([]string{monolithic, modular}))
-		c.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+		// Only the stub dir: the script needs nothing but shell builtins and
+		// nc, and a system PATH would find a real virt-ssh-helper on hosts
+		// with libvirt installed, bypassing the fallback under test.
+		c.Env = []string{"PATH=" + dir}
 		out, err := c.CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
