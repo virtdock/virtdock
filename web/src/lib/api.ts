@@ -92,6 +92,36 @@ export interface Hardware {
 	notes: string[];
 }
 
+/** A clone's new volume for one disk of the source VM. */
+export interface CloneDisk {
+	target: string;
+	pool: string;
+	/** New volume name. */
+	name: string;
+	sizeBytes: number;
+	format: string;
+	/** Source disk path (or pool/volume). */
+	source?: string;
+}
+
+export interface CloneRequest {
+	name: string;
+	title: string;
+	/** Overrides per disk; disks left out get the source's pool and a suggested name. */
+	disks: Pick<CloneDisk, 'target' | 'pool' | 'name'>[];
+	keepHostdevs: boolean;
+	start: boolean;
+}
+
+/** What a clone creates (POST …/clone?dryRun=true). */
+export interface ClonePlan {
+	disks: CloneDisk[];
+	/** Passthrough devices of the source. */
+	hostdevs: number;
+	/** The source's title. */
+	title: string;
+}
+
 /** How a VM's disks relate to a migration target (GET …/migrate-plan). */
 export interface MigratePlan {
 	/** The storage mode that fits: '' (shared), 'all' or 'inc'. */
@@ -433,6 +463,10 @@ export const api = {
 	deletePlacement: (id: string) => request<void>('DELETE', `/api/placement/${enc(id)}`),
 	migrationTargets: (id: string) => request<NodeSummary[]>('GET', `/api/nodes/${enc(id)}/migration-targets`),
 	hardware: (id: string) => request<Hardware>('GET', `/api/nodes/${enc(id)}/hardware`),
+	clonePlan: (id: string, dom: string, body: CloneRequest) =>
+		request<ClonePlan>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/clone?dryRun=true`, body),
+	clone: (id: string, dom: string, body: CloneRequest) =>
+		request<{ name: string; warnings?: string[] }>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/clone`, body),
 	migratePlan: (id: string, dom: string, target: string, pools: Record<string, string> = {}) => {
 		const p = Object.entries(pools)
 			.filter(([, v]) => v)
