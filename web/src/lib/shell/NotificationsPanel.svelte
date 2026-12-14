@@ -169,6 +169,18 @@
 		padding: 0.35rem 0;
 		z-index: 50;
 	}
+	/* On phones the bell is not at the right edge (theme and user buttons
+	   follow it), so a panel anchored to it runs off the left of the screen.
+	   Span the header instead: the header's backdrop-filter makes it the
+	   containing block of this fixed panel. */
+	@media (max-width: 640px) {
+		.panel {
+			position: fixed;
+			left: 0.5rem;
+			right: 0.5rem;
+			width: auto;
+		}
+	}
 	.head {
 		display: flex;
 		align-items: center;

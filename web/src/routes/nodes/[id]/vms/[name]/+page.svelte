@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, ApiError, vmApi, type VMDetail } from '#lib/api.ts';
+	import CloneDialog from '#lib/components/CloneDialog.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import JobCard from '#lib/components/JobCard.svelte';
@@ -108,6 +109,7 @@
 	let confirm = $state<{ action: string; label: string; text: string } | null>(null);
 	let confirmOpen = $state(false);
 	let migOpen = $state(false);
+	let cloneOpen = $state(false);
 	let delOpen = $state(false);
 	let delStorage = $state(true);
 
@@ -178,6 +180,7 @@
 			{/if}
 			{#if node}
 				<button class="btn" aria-label="Migrate" disabled={node.status !== 'online'} onclick={() => (migOpen = true)}><Icon name="migrate" size={16} /> <span class="hide-sm">Migrate</span></button>
+				<button class="btn" aria-label="Clone" disabled={node.status !== 'online'} onclick={() => (cloneOpen = true)}><Icon name="copy" size={16} /> <span class="hide-sm">Clone</span></button>
 			{/if}
 			<button class="btn ghost icon danger" aria-label="Delete VM" title="Delete VM" disabled={busy || isRunning(vm.state)} onclick={() => (delOpen = true)}><Icon name="trash" size={16} /></button>
 		</div>
@@ -256,6 +259,7 @@
 
 {#if node && vm}
 	<MigrateDialog bind:open={migOpen} {node} {name} domState={vm.state} />
+	<CloneDialog bind:open={cloneOpen} {node} {name} />
 {/if}
 
 <style>

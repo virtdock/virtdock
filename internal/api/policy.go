@@ -10,6 +10,7 @@ import (
 	"github.com/virtdock/virtdock/internal/auth"
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/virt"
+	"libvirt.org/go/libvirtxml"
 )
 
 // Who may call what. Reads need viewer, changes need operator, and the routes
@@ -159,6 +160,27 @@ func checkNIC(r *http.Request, n virt.NICSpec) error {
 		return nil
 	}
 	return fmt.Errorf("%s interface: only admins may connect a VM to a host bridge or interface directly; use a libvirt network", n.Type)
+}
+
+// checkCloneDomain stops a non-admin from getting, by cloning, what they
+// could not add to a VM themselves: a NIC on a host bridge or interface, a
+// shared host directory, or a passthrough device.
+func checkCloneDomain(r *http.Request, d *libvirtxml.Domain) error {
+	if isAdmin(r) || d.Devices == nil {
+		return nil
+	}
+	for _, nic := range d.Devices.Interfaces {
+		if nic.Source != nil && nic.Source.Network == nil {
+			return errors.New("only admins may clone a VM with a NIC on a host bridge or interface")
+		}
+	}
+	if len(d.Devices.Filesystems) > 0 {
+		return errors.New("only admins may clone a VM that shares host directories")
+	}
+	if len(d.Devices.Hostdevs) > 0 {
+		return errors.New("only admins may clone a VM with passthrough devices")
+	}
+	return nil
 }
 
 func forbid(w http.ResponseWriter, err error) {
