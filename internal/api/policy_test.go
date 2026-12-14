@@ -2,9 +2,13 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"libvirt.org/go/libvirtxml"
+
 	"github.com/virtdock/virtdock/internal/auth"
+	"github.com/virtdock/virtdock/internal/virt"
 )
 
 func TestRequiredRole(t *testing.T) {
@@ -61,6 +65,39 @@ func TestAdminRoutesExist(t *testing.T) {
 		probe(p)
 		if ok, seen := registered[p]; seen && !ok {
 			t.Errorf("operator route %q is not registered", p)
+		}
+	}
+}
+
+func TestCheckCloneDomain(t *testing.T) {
+	req := func(role auth.Role) *http.Request {
+		r := httptest.NewRequest("POST", "/", nil)
+		return r.WithContext(auth.WithUser(r.Context(), &auth.User{Role: role}))
+	}
+	dom := func(devs string) *libvirtxml.Domain {
+		d, err := virt.ParseDomain(`<domain type="kvm"><name>x</name><devices>` + devs + `</devices></domain>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	bridge := `<interface type="bridge"><source bridge="br0"/></interface>`
+	network := `<interface type="network"><source network="default"/></interface>`
+	fs := `<filesystem type="mount"><source dir="/srv"/><target dir="srv"/></filesystem>`
+	hostdev := `<hostdev mode="subsystem" type="pci" managed="yes"><source><address domain="0" bus="1" slot="0" function="0"/></source></hostdev>`
+	for _, c := range []struct {
+		role    auth.Role
+		devs    string
+		wantErr bool
+	}{
+		{auth.RoleOperator, network, false},
+		{auth.RoleOperator, bridge, true},
+		{auth.RoleOperator, fs, true},
+		{auth.RoleOperator, hostdev, true},
+		{auth.RoleAdmin, bridge + fs + hostdev, false},
+	} {
+		if err := checkCloneDomain(req(c.role), dom(c.devs)); (err != nil) != c.wantErr {
+			t.Errorf("%s %s: err %v, want error %v", c.role, c.devs, err, c.wantErr)
 		}
 	}
 }

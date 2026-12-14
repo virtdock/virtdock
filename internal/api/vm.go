@@ -130,6 +130,7 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/nodes/{id}/create-options", s.withExt(short, s.handleCreateOptions))
 	mux.HandleFunc("POST /api/nodes/{id}/domains", s.withExt(long, s.handleCreate))
+	mux.HandleFunc("POST "+p+"/clone", s.withExt(long, s.handleClone))
 }
 
 // ---- detail ----
@@ -1109,6 +1110,178 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, ctx contex
 		}
 	}
 	s.changed(r, n, req.Name, "created VM "+req.Name)
+	if req.Start {
+		n.Refresh()
+		if err := n.DomainAction(ctx, req.Name, "start"); err != nil {
+			warnings = append(warnings, "start: "+err.Error())
+			s.bus.Log("error", n.ID(), "virtdock", fmt.Sprintf("starting %s failed: %v", req.Name, err))
+			s.nodes.RecordFailedAction(n.ID(), "start "+req.Name)
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"name": req.Name, "warnings": warnings})
+}
+
+// handleClone defines a new VM like an existing one, with new empty disks
+// of the same size and format (see virt.CloneDomain). Disks left out of the
+// request get the source's pool and a suggested name; with dryRun the plan
+// comes back and nothing is created.
+func (s *Server) handleClone(w http.ResponseWriter, r *http.Request, ctx context.Context, n *node.Node, x hv.ExtDriver) {
+	srcName := r.PathValue("name")
+	var req virt.CloneRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	dryRun := r.URL.Query().Get("dryRun") == "true"
+	if req.Name == "" && dryRun {
+		req.Name = srcName + "-clone"
+	}
+	raw, err := x.DomainXML(ctx, srcName, true)
+	if err != nil {
+		writeError(w, notFound(err))
+		return
+	}
+	src, err := virt.ParseDomain(raw)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	srcDisks, err := virt.SourceDisks(src)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	given := map[string]virt.CloneDisk{}
+	for _, d := range req.Disks {
+		given[d.Target] = d
+	}
+	poolVols := map[string][]hv.VolumeState{}
+	volumes := func(pool string) ([]hv.VolumeState, error) {
+		if v, ok := poolVols[pool]; ok {
+			return v, nil
+		}
+		v, err := x.Volumes(ctx, pool)
+		poolVols[pool] = v
+		return v, err
+	}
+	disks := make([]virt.CloneDisk, 0, len(srcDisks))
+	for _, sd := range srcDisks {
+		pool, vol := sd.Pool, sd.Volume
+		if pool == "" {
+			if pool, vol, err = x.VolumeByPath(ctx, sd.Path); err != nil {
+				writeError(w, fmt.Errorf("disk %s (%s) is not in a storage pool, so its size is unknown: add its directory as a pool to clone this VM", sd.Target, sd.Path))
+				return
+			}
+		}
+		vols, err := volumes(pool)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		cd := virt.CloneDisk{Target: sd.Target, Pool: pool, Format: sd.Format, Source: sd.Path}
+		if cd.Source == "" {
+			cd.Source = pool + "/" + vol
+		}
+		for _, v := range vols {
+			if v.Name == vol {
+				cd.SizeBytes = v.Capacity
+			}
+		}
+		if cd.SizeBytes == 0 {
+			writeError(w, fmt.Errorf("disk %s: size of volume %s/%s is unknown", sd.Target, pool, vol))
+			return
+		}
+		cd.Name = virt.SuggestVolumeName(vol, srcName, req.Name, sd.Target, sd.Format)
+		if g, ok := given[sd.Target]; ok {
+			if g.Pool != "" {
+				cd.Pool = g.Pool
+			}
+			if g.Name != "" {
+				cd.Name = g.Name
+			}
+		}
+		if !isAdmin(r) && cd.Format != "raw" && cd.Format != "qcow2" {
+			forbid(w, fmt.Errorf("disk %s: only admins may use disk formats other than raw and qcow2", sd.Target))
+			return
+		}
+		disks = append(disks, cd)
+	}
+	req.Disks = disks
+	plan, err := virt.CloneDomain(src, req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	// src is now the clone's definition.
+	if err := checkCloneDomain(r, src); err != nil {
+		forbid(w, err)
+		return
+	}
+	var media []string
+	if src.Devices != nil {
+		for _, d := range src.Devices.Disks {
+			if d.Device != "disk" && d.Device != "" && d.Source != nil && d.Source.File != nil {
+				media = append(media, d.Source.File.File)
+			}
+		}
+	}
+	if err := checkHostPaths(ctx, r, x, media...); err != nil {
+		forbid(w, err)
+		return
+	}
+	if _, exists := n.Domain(req.Name); exists {
+		writeError(w, fmt.Errorf("a VM named %q already exists", req.Name))
+		return
+	}
+	seen := map[string]bool{}
+	for _, v := range plan.Volumes {
+		key := v.Pool + "/" + v.Name
+		vols, err := volumes(v.Pool)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		taken := seen[key]
+		for _, e := range vols {
+			taken = taken || e.Name == v.Name
+		}
+		if taken {
+			writeError(w, fmt.Errorf("pool %s already has a volume named %s", v.Pool, v.Name))
+			return
+		}
+		seen[key] = true
+	}
+	if dryRun {
+		writeJSON(w, http.StatusOK, plan)
+		return
+	}
+	var created []virt.NewVolume
+	paths := map[string]string{}
+	rollback := func() {
+		for _, v := range created {
+			_ = x.DeleteVolume(context.WithoutCancel(ctx), v.Pool, v.Name)
+		}
+	}
+	for _, v := range plan.Volumes {
+		p, err := x.CreateVolume(ctx, v.Pool, v.XML)
+		if err != nil {
+			rollback()
+			s.failed(w, n, "create volume "+v.Name, err)
+			return
+		}
+		created = append(created, v)
+		paths[v.Pool+"/"+v.Name] = p
+	}
+	domXML, err := virt.ResolveVolumes(plan.XML, paths)
+	if err == nil {
+		err = x.DefineDomain(ctx, domXML)
+	}
+	if err != nil {
+		rollback()
+		s.failed(w, n, "clone VM "+srcName, err)
+		return
+	}
+	s.changed(r, n, req.Name, "cloned VM "+srcName+" to "+req.Name)
+	var warnings []string
 	if req.Start {
 		n.Refresh()
 		if err := n.DomainAction(ctx, req.Name, "start"); err != nil {
