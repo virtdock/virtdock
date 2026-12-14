@@ -8,7 +8,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/digitalocean/go-libvirt v0.0.0-20261013170128-efbbdf578ac8
 	github.com/kevinburke/ssh_config v1.6.0
-	github.com/klauspost/compress v1.20.5
+	github.com/klauspost/compress v1.21.0
 	github.com/msteinert/pam/v2 v2.1.0
 	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/crypto v0.61.0
