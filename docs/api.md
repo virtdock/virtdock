@@ -21,7 +21,9 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | GET    | `/api/nodes/{id}/metrics?since=`              | metric history                    |
 | GET    | `/api/nodes/{id}/domains`                     | VMs                               |
 | GET    | `/api/nodes/{id}/create-options`              | host capabilities, pools, networks, ISOs |
-| POST   | `/api/nodes/{id}/domains[?dryRun=true]`       | create a VM (dry run returns the XML) |
+| POST   | `/api/nodes/{id}/domains[?dryRun=true]`       | create a VM (dry run returns the XML). A disk `{mode: "copy", source}` copies an image into a new volume; `cloudInit: {mode: simple\|custom, simple \| userData, networkConfig}` adds a seed CD ([cloud-init.md](cloud-init.md)) |
+| POST   | `/api/cloud-init/validate` `{userData, networkConfig}` | operator: check against cloud-init's schema; issues by line |
+| POST   | `/api/cloud-init/render` (simple settings)    | operator: the user-data and network-config they make, and field errors |
 | GET, PATCH, DELETE | `/api/nodes/{id}/domains/{vm}[?storage=true]` | VM detail / change settings / delete |
 | GET, PUT | `/api/nodes/{id}/domains/{vm}/xml`          | raw domain XML                    |
 | GET    | `/api/nodes/{id}/domains/{vm}/metrics?since=` | VM metric history                 |

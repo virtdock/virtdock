@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -129,7 +130,8 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+p+"/serial", s.withNode(s.handleSerial))
 
 	mux.HandleFunc("GET /api/nodes/{id}/create-options", s.withExt(short, s.handleCreateOptions))
-	mux.HandleFunc("POST /api/nodes/{id}/domains", s.withExt(long, s.handleCreate))
+	// Creating can copy a cloud image into a new disk, which takes a while.
+	mux.HandleFunc("POST /api/nodes/{id}/domains", s.withExt(20*time.Minute, s.handleCreate))
 	mux.HandleFunc("POST "+p+"/clone", s.withExt(long, s.handleClone))
 }
 
@@ -1023,13 +1025,28 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, ctx contex
 	}
 	hostPaths := []string{req.ISO}
 	for _, d := range req.Disks {
-		if d.Mode == "existing" || d.Mode == "cdrom" {
+		switch d.Mode {
+		case "existing", "cdrom":
 			hostPaths = append(hostPaths, d.Path)
+		case "copy":
+			if d.Source == "" {
+				writeError(w, errors.New("choose the image to copy"))
+				return
+			}
+			hostPaths = append(hostPaths, d.Source)
 		}
 	}
 	if err := checkHostPaths(ctx, r, x, hostPaths...); err != nil {
 		forbid(w, err)
 		return
+	}
+	for _, d := range req.Disks {
+		if d.Mode == "copy" {
+			if err := checkCopySource(ctx, r, x, d.Source); err != nil {
+				forbid(w, err)
+				return
+			}
+		}
 	}
 	if len(req.Filesystem) > 0 && !isAdmin(r) {
 		forbid(w, errors.New("only admins may share host directories with a VM"))
@@ -1085,7 +1102,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, ctx contex
 		}
 	}
 	for _, v := range plan.Volumes {
-		p, err := x.CreateVolume(ctx, v.Pool, v.XML)
+		var p string
+		var err error
+		if v.From != "" {
+			p, err = x.CopyVolume(ctx, v.Pool, v.XML, v.From)
+		} else {
+			p, err = x.CreateVolume(ctx, v.Pool, v.XML)
+		}
 		if err != nil {
 			rollback()
 			s.failed(w, n, "create volume "+v.Name, err)
@@ -1093,6 +1116,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request, ctx contex
 		}
 		created = append(created, v)
 		paths[v.Pool+"/"+v.Name] = p
+		if len(v.Data) > 0 {
+			if err := x.UploadVolume(ctx, v.Pool, v.Name, bytes.NewReader(v.Data), uint64(len(v.Data))); err != nil {
+				rollback()
+				s.failed(w, n, "write "+v.Name, err)
+				return
+			}
+		}
 	}
 	domXML, err := virt.ResolveVolumes(plan.XML, paths)
 	if err == nil {

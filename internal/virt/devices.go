@@ -10,9 +10,12 @@ import (
 
 // DiskSpec describes a disk to create or attach.
 type DiskSpec struct {
-	// Mode: "new" (create a volume), "existing" (path or pool volume),
-	// "cdrom" (ISO path, may be empty for an empty drive).
+	// Mode: "new" (create a volume), "copy" (a new volume copied from the
+	// image at Source, e.g. a cloud image, grown to SizeBytes),
+	// "existing" (path or pool volume), "cdrom" (ISO path, may be empty
+	// for an empty drive).
 	Mode      string `json:"mode"`
+	Source    string `json:"source,omitempty"` // for "copy"
 	Pool      string `json:"pool,omitempty"`
 	Name      string `json:"name,omitempty"`   // volume name for "new"
 	SizeBytes uint64 `json:"sizeBytes"`        // for "new"
@@ -124,7 +127,7 @@ func DiskDevice(s DiskSpec) (libvirtxml.DomainDisk, error) {
 	}
 	format := s.Format
 	switch s.Mode {
-	case "new":
+	case "new", "copy":
 		if format == "" {
 			format = "qcow2"
 		}

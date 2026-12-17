@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { hostApi, type CreateOptions, type CreateRequest, type DiskSpec, type NICSpec, type FilesystemSpec } from '#lib/api.ts';
+	import { hostApi, type CloudInitSpec, type CreateOptions, type CreateRequest, type DiskSpec, type NICSpec, type FilesystemSpec } from '#lib/api.ts';
 	import Icon from '#lib/components/Icon.svelte';
 	import VolumePicker from '#lib/components/VolumePicker.svelte';
+	import CloudInitStep from '#lib/vm/CloudInitStep.svelte';
+	import { imageSites, remember } from '#lib/vm/cloudinit.ts';
 	import CpuPicker from '#lib/vm/CpuPicker.svelte';
 	import { bytes } from '#lib/format.ts';
 	import { live } from '#lib/stores/live.svelte.ts';
@@ -33,8 +35,16 @@
 	let name = $state('');
 	let title = $state('');
 	let description = $state('');
-	let install = $state<CreateRequest['install']>('iso');
+	// Where the system comes from. "cloud" copies a cloud image into the new
+	// boot disk; the server sees it as install "import".
+	let source = $state<CreateRequest['install'] | 'cloud'>('iso');
+	const install = $derived<CreateRequest['install']>(source === 'cloud' ? 'import' : source);
 	let iso = $state('');
+	let cloudImage = $state('');
+	let useCloudInit = $state(true);
+	let ciSpec = $state<CloudInitSpec>({ mode: 'simple' });
+	let ciErr = $state('');
+	const cloudInitOn = $derived(useCloudInit && (source === 'cloud' || source === 'import'));
 	let vcpus = $state(2);
 	let memGiB = $state(2);
 	let cpuMode = $state('host-passthrough');
@@ -74,8 +84,8 @@
 		tpm = !!p.tpm && !!caps?.tpm;
 		cpuMode = caps?.domainType === 'kvm' ? 'host-passthrough' : 'maximum';
 		const pool = opts ? defaultPool(opts) : '';
-		const keep = disks.filter((d) => d.mode !== 'new');
-		disks = [{ mode: 'new', pool, sizeGiB: p.diskGiB, format: 'qcow2', bus: '' }, ...keep];
+		const keep = disks.filter((d) => d.mode !== 'new' && d.mode !== 'copy');
+		disks = [{ mode: source === 'cloud' ? 'copy' : 'new', source: source === 'cloud' ? cloudImage : undefined, pool, sizeGiB: p.diskGiB, format: 'qcow2', bus: '' }, ...keep];
 		guestAgent = p.family !== 'other';
 	}
 	function pickPreset(id: string) {
@@ -84,16 +94,21 @@
 	}
 
 	// ---- steps ----
-	const steps = [
+	const steps = $derived([
 		{ id: 'os', label: 'Operating system' },
 		{ id: 'install', label: 'Installation' },
+		...(cloudInitOn ? [{ id: 'cloudinit', label: presetId === 'talos' ? 'Machine config' : 'First boot (cloud-init)' }] : []),
 		{ id: 'hw', label: 'CPU & memory' },
 		{ id: 'storage', label: 'Storage' },
 		{ id: 'network', label: 'Network' },
 		{ id: 'devices', label: 'Display & devices' },
 		{ id: 'review', label: 'Review' }
-	];
-	let step = $state(0);
+	]);
+	// The current step, by id: switching cloud-init on or off adds or
+	// removes a step, and that mustn't move you to another one.
+	let stepId = $state('os');
+	const step = $derived(Math.max(0, steps.findIndex((s) => s.id === stepId)));
+	const go = (i: number) => (stepId = steps[i]?.id ?? stepId);
 
 	const nameErr = $derived(
 		!name
@@ -109,8 +124,9 @@
 			case 'os':
 				return nameErr;
 			case 'install':
+				if (source === 'cloud' && !cloudImage) return 'Choose the cloud image';
 				if (install === 'iso' && !iso) return 'Choose the installation ISO';
-				if (install === 'import' && !disks.some((d) => d.mode === 'existing' && d.path)) return 'Choose the disk image to import';
+				if (source === 'import' && !disks.some((d) => d.mode === 'existing' && d.path)) return 'Choose the disk image to import';
 				if (install === 'pxe' && nics.length === 0) return 'Network boot needs a network interface';
 				return '';
 			case 'hw':
@@ -118,9 +134,11 @@
 				if (memGiB < 0.0625) return 'At least 64 MiB';
 				if (tpm && !opts?.caps.tpm) return 'This host cannot emulate a TPM';
 				return '';
+			case 'cloudinit':
+				return ciErr;
 			case 'storage':
 				for (const d of disks) {
-					if (d.mode === 'new' && (!d.pool || d.sizeGiB <= 0)) return 'Every new disk needs a pool and a size';
+					if ((d.mode === 'new' || d.mode === 'copy') && (!d.pool || d.sizeGiB <= 0)) return 'Every new disk needs a pool and a size';
 					if (d.mode === 'existing' && !d.path) return 'Choose an image for every existing disk';
 				}
 				return '';
@@ -132,10 +150,28 @@
 
 	// When importing, make sure there is an "existing" disk first.
 	$effect(() => {
-		if (install === 'import' && !disks.some((d) => d.mode === 'existing')) {
-			disks = [{ mode: 'existing', path: '', sizeGiB: 0, bus: '' }, ...disks.filter((d) => d.mode !== 'new')];
+		if (source === 'import' && !disks.some((d) => d.mode === 'existing')) {
+			disks = [{ mode: 'existing', path: '', sizeGiB: 0, bus: '' }, ...disks.filter((d) => d.mode !== 'new' && d.mode !== 'copy')];
 		}
 	});
+	// A cloud image becomes a copy in the first disk; other sources turn
+	// that copy back into an empty new disk.
+	$effect(() => {
+		const first = disks[0];
+		if (source === 'cloud') {
+			if (first?.mode === 'copy') {
+				if (first.source !== cloudImage) first.source = cloudImage;
+			} else if (first?.mode === 'new') {
+				first.mode = 'copy';
+				first.source = cloudImage;
+			} else if (opts) {
+				disks = [{ mode: 'copy', source: cloudImage, pool: defaultPool(opts), sizeGiB: preset.diskGiB, format: 'qcow2', bus: '' }, ...disks.filter((d) => d.mode !== 'existing')];
+			}
+		} else if (disks.some((d) => d.mode === 'copy')) {
+			disks = disks.map((d) => (d.mode === 'copy' ? { ...d, mode: 'new', source: undefined } : d));
+		}
+	});
+
 
 	const request = $derived<CreateRequest>({
 		name,
@@ -155,7 +191,8 @@
 		install,
 		iso: install === 'iso' ? iso : undefined,
 		// Existing images keep their own format (the server asks libvirt).
-		disks: disks.map(({ sizeGiB, ...d }) => ({ ...d, format: d.mode === 'new' ? d.format : undefined, sizeBytes: Math.round(sizeGiB * GiB) })),
+		disks: disks.map(({ sizeGiB, ...d }) => ({ ...d, format: d.mode === 'new' || d.mode === 'copy' ? d.format : undefined, sizeBytes: Math.round(sizeGiB * GiB) })),
+		cloudInit: cloudInitOn ? ciSpec : undefined,
 		nics,
 		filesystems,
 		graphics,
@@ -189,6 +226,7 @@
 		creating = true;
 		try {
 			const r = await hostApi.create(id, $state.snapshot(request) as CreateRequest);
+			if (cloudInitOn && ciSpec.mode === 'simple' && ciSpec.simple) remember(ciSpec.simple);
 			toasts.push('success', `Created ${name}`);
 			for (const w of r.warnings ?? []) toasts.push('error', w, 12000);
 			goto(`/nodes/${encodeURIComponent(id)}/vms/${encodeURIComponent(name)}${start && graphics !== 'none' ? '?tab=console' : ''}`);
@@ -199,7 +237,18 @@
 	}
 
 	const groups = $derived([...new Set(presets.map((p) => p.group))]);
-	const totalDisk = $derived(disks.filter((d) => d.mode === 'new').reduce((a, d) => a + d.sizeGiB, 0));
+	const totalDisk = $derived(disks.filter((d) => d.mode === 'new' || d.mode === 'copy').reduce((a, d) => a + d.sizeGiB, 0));
+	const baseName = (p: string) => p.split('/').pop() ?? p;
+	const ciSummary = $derived.by(() => {
+		if (!cloudInitOn) return '';
+		if (ciSpec.mode === 'custom') return presetId === 'talos' ? 'Talos machine config' : `your cloud-config (${(ciSpec.userData ?? '').split('\n').length} lines)${ciSpec.networkConfig?.trim() ? ' + network-config' : ''}`;
+		const s = ciSpec.simple;
+		if (!s) return '';
+		const keys = s.sshKeys?.length ?? 0;
+		return [`user ${s.user}`, keys ? `${keys} SSH key${keys > 1 ? 's' : ''}` : '', s.password ? 'password' : '', s.packages?.length ? `${s.packages.length} package${s.packages.length > 1 ? 's' : ''}` : '', s.network ? `fixed ${s.network.address}` : 'DHCP']
+			.filter(Boolean)
+			.join(' · ');
+	});
 	const hostMem = $derived(node?.info?.memoryBytes ?? 0);
 	const ifaceLabel = (n: NICSpec) => (n.type === 'network' ? `network ${n.source}` : n.type === 'bridge' ? `bridge ${n.source}` : `macvtap on ${n.source}`);
 </script>
@@ -223,7 +272,7 @@
 			<ol>
 				{#each steps as s, i (s.id)}
 					<li class:done={i < step} class:cur={i === step}>
-						<button onclick={() => (step = i)} disabled={i > step && !!stepErr} aria-current={i === step ? 'step' : undefined}>
+						<button onclick={() => go(i)} disabled={i > step && !!stepErr} aria-current={i === step ? 'step' : undefined}>
 							<span class="num">{#if i < step}<Icon name="check" size={12} />{:else}{i + 1}{/if}</span>
 							<span class="lbl">{s.label}</span>
 						</button>
@@ -264,26 +313,38 @@
 					<div class="choices" role="radiogroup" aria-label="Installation source">
 						{#each [
 							{ v: 'iso', t: 'Install from ISO image', d: 'Boot an installer from a CD/DVD image stored on the host' },
-							{ v: 'import', t: 'Import existing disk image', d: 'Use a prepared or cloud image (qcow2/raw) as the boot disk' },
+							{ v: 'cloud', t: 'Cloud image', d: 'Copy a ready-made image (Debian, Ubuntu, Fedora…) and set it up on the first boot. Ready in a minute.' },
+							{ v: 'import', t: 'Use an existing disk', d: 'Boot a prepared disk image (qcow2/raw) as it is, without copying it' },
 							{ v: 'pxe', t: 'Network boot (PXE)', d: 'Boot from a PXE/iPXE server on the network' },
 							{ v: 'none', t: 'Empty VM', d: 'Create the VM only; attach media later' }
 						] as c (c.v)}
-							<label class="choice" class:on={install === c.v}>
-								<input type="radio" name="install" value={c.v} bind:group={install} />
+							<label class="choice" class:on={source === c.v}>
+								<input type="radio" name="install" value={c.v} bind:group={source} />
 								<span><strong>{c.t}</strong><small class="muted">{c.d}</small></span>
 							</label>
 						{/each}
 					</div>
-					{#if install === 'iso'}
+					{#if source === 'cloud'}
+						<div class="section-title">Cloud image</div>
+						<VolumePicker nodeId={id} bind:path={cloudImage} label="Cloud image" filter={(v) => !/\.iso$/i.test(v.name)} />
+						<p class="hint">
+							virtdock copies it into the VM's new disk and grows that to the size you choose under Storage, so the image stays as it is for the next VM.
+							{#if imageSites[presetId]}No image yet? Use <em>Download from URL…</em> in the picker above, from <a href={imageSites[presetId].url} target="_blank" rel="noreferrer">{imageSites[presetId].label}</a>.{:else}No image yet? Use <em>Download from URL…</em> in the picker above.{/if}
+						</p>
+						<label class="check"><input type="checkbox" bind:checked={useCloudInit} /> <span>Set it up on the first boot with {presetId === 'talos' ? 'a Talos machine config' : 'cloud-init'} <small class="muted">— account, SSH key, packages; the next step</small></span></label>
+					{:else if install === 'iso'}
 						<div class="section-title">Installation media</div>
 						<VolumePicker nodeId={id} bind:path={iso} label="ISO image" filter={(v) => /\.iso$/i.test(v.name)} />
-					{:else if install === 'import'}
+					{:else if source === 'import'}
 						<div class="section-title">Disk image to boot from</div>
 						{#each disks.filter((d) => d.mode === 'existing').slice(0, 1) as d, i (i)}
 							<VolumePicker nodeId={id} bind:path={d.path} label="Disk image" filter={(v) => !/\.iso$/i.test(v.name)} />
 						{/each}
-						<p class="hint">The image is used in place (not copied). Make a copy first if you want to keep the original.</p>
+						<p class="hint">The image is used in place (not copied). For a cloud image you want to keep as it is, choose <em>Cloud image</em> instead.</p>
+						<label class="check"><input type="checkbox" bind:checked={useCloudInit} /> <span>Set it up on the first boot with cloud-init <small class="muted">— only if the image runs cloud-init and hasn't been set up yet</small></span></label>
 					{/if}
+				{:else if steps[step].id === 'cloudinit'}
+					<!-- CloudInitStep is below, outside this chain, so it keeps what was typed on other steps. -->
 				{:else if steps[step].id === 'hw'}
 					<div class="form-grid">
 						<label class="field">
@@ -330,15 +391,16 @@
 						<div class="item">
 							<div class="item-head">
 								<strong>Disk {i + 1}</strong>
+								{#if d.mode === 'copy'}<span class="badge info">copy of {baseName(d.source ?? '') || 'the cloud image'}</span>{/if}
 								<span class="spacer"></span>
-								<div class="seg" role="radiogroup" aria-label="Disk {i + 1} type">
+								{#if d.mode !== 'copy'}<div class="seg" role="radiogroup" aria-label="Disk {i + 1} type">
 									<button role="radio" aria-checked={d.mode === 'new'} class:on={d.mode === 'new'} onclick={() => { d.mode = 'new'; d.pool ||= defaultPool(opts!); d.sizeGiB ||= 20; }}>New</button>
 									<button role="radio" aria-checked={d.mode === 'existing'} class:on={d.mode === 'existing'} onclick={() => { d.mode = 'existing'; d.path ??= ''; }}>Existing</button>
 									<button role="radio" aria-checked={d.mode === 'cdrom'} class:on={d.mode === 'cdrom'} onclick={() => { d.mode = 'cdrom'; d.path ??= ''; }}>CD/DVD</button>
-								</div>
+								</div>{/if}
 								<button class="btn sm ghost icon" aria-label="Remove disk {i + 1}" onclick={() => disks.splice(i, 1)}><Icon name="trash" size={14} /></button>
 							</div>
-							{#if d.mode === 'new'}
+							{#if d.mode === 'new' || d.mode === 'copy'}
 								<div class="form-grid">
 									<label class="field">
 										<span>Pool</span>
@@ -346,7 +408,7 @@
 											{#each opts.pools.filter((p) => p.active) as p (p.name)}<option value={p.name}>{p.name} — {bytes(p.available)} free</option>{/each}
 										</select>
 									</label>
-									<label class="field"><span>Size (GiB)</span><input class="input" type="number" min="1" bind:value={d.sizeGiB} /></label>
+									<label class="field"><span>Size (GiB)</span><input class="input" type="number" min="1" bind:value={d.sizeGiB} />{#if d.mode === 'copy'}<small>Grown to this; never smaller than the image</small>{/if}</label>
 									<label class="field">
 										<span>Format</span>
 										<select class="input" bind:value={d.format}><option value="qcow2">qcow2 (thin, snapshots)</option><option value="raw">raw</option></select>
@@ -455,11 +517,12 @@
 						<dt>Name</dt><dd class="mono">{name}{title ? ` — ${title}` : ''}</dd>
 						<dt>Node</dt><dd>{node?.name} ({opts.caps.arch}, {opts.caps.domainType})</dd>
 						<dt>OS</dt><dd>{preset.label}</dd>
-						<dt>Install</dt><dd>{install === 'iso' ? `ISO ${iso}` : install === 'import' ? 'import existing disk' : install === 'pxe' ? 'network boot' : 'none'}</dd>
+						<dt>Install</dt><dd>{source === 'cloud' ? `copy of ${baseName(cloudImage)}` : install === 'iso' ? `ISO ${iso}` : install === 'import' ? 'existing disk, used in place' : install === 'pxe' ? 'network boot' : 'none'}</dd>
+						{#if cloudInitOn}<dt>First boot</dt><dd>{ciSummary}</dd>{/if}
 						<dt>CPU / memory</dt><dd>{vcpus} vCPU · CPU {cpuMode === 'custom' ? cpuModel : cpuMode} · {memGiB} GiB</dd>
 						<dt>Firmware</dt><dd>{firmware === 'efi' ? 'UEFI' : 'BIOS'}{secureBoot ? ' + Secure Boot' : ''}{tpm ? ' + TPM 2.0' : ''} · {machine}</dd>
 						<dt>Disks</dt>
-						<dd>{#each disks as d, i (i)}<div>{d.mode === 'new' ? `new ${d.sizeGiB} GiB ${d.format} in ${d.pool}` : d.mode === 'cdrom' ? `CD/DVD ${d.path || '(empty)'}` : d.path}</div>{:else}none{/each}</dd>
+						<dd>{#each disks as d, i (i)}<div>{d.mode === 'new' ? `new ${d.sizeGiB} GiB ${d.format} in ${d.pool}` : d.mode === 'copy' ? `${d.sizeGiB} GiB ${d.format} in ${d.pool}, copied from ${baseName(d.source ?? '')}` : d.mode === 'cdrom' ? `CD/DVD ${d.path || '(empty)'}` : d.path}</div>{:else}none{/each}{#if cloudInitOn}<div class="muted">+ cloud-init seed CD ({name || 'vm'}-cidata.iso)</div>{/if}</dd>
 						<dt>Network</dt><dd>{#each nics as n, i (i)}<div>{ifaceLabel(n)}</div>{:else}none{/each}</dd>
 						<dt>Console</dt><dd>{graphics}{serial || graphics === 'none' ? ' + serial' : ''}</dd>
 					</dl>
@@ -473,14 +536,19 @@
 						</details>
 					{/if}
 				{/if}
+				{#if cloudInitOn}
+					<div hidden={steps[step].id !== 'cloudinit'}>
+						<CloudInitStep bind:spec={ciSpec} bind:error={ciErr} vmName={name} {presetId} hasNic={nics.length > 0} {guestAgent} />
+					</div>
+				{/if}
 			</div>
 			<footer class="nav">
 				{#if stepErr}<span class="err small"><Icon name="alert" size={14} /> {stepErr}</span>{/if}
 				<span class="spacer"></span>
 				<a class="btn ghost" href="/nodes/{encodeURIComponent(id)}?tab=vms">Cancel</a>
-				{#if step > 0}<button class="btn" onclick={() => step--}>Back</button>{/if}
+				{#if step > 0}<button class="btn" onclick={() => go(step - 1)}>Back</button>{/if}
 				{#if step < steps.length - 1}
-					<button class="btn primary" disabled={!!stepErr} onclick={() => step++}>Next <Icon name="chevron-right" size={16} /></button>
+					<button class="btn primary" disabled={!!stepErr} onclick={() => go(step + 1)}>Next <Icon name="chevron-right" size={16} /></button>
 				{:else}
 					<button class="btn primary" disabled={creating || !!xmlErr || !!nameErr} onclick={create}><Icon name="plus" size={16} /> {creating ? 'Creating…' : 'Create VM'}</button>
 				{/if}

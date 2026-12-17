@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/virtdock/virtdock/internal/cloudinit"
 	"libvirt.org/go/libvirtxml"
 )
 
@@ -293,5 +294,65 @@ func TestPendingIgnoresExpandedHostModel(t *testing.T) {
 	changed := &libvirtxml.Domain{CPU: &libvirtxml.DomainCPU{Mode: "custom", Model: &libvirtxml.DomainCPUModel{Value: "IvyBridge-IBRS"}}}
 	if p := PendingChanges(live, changed); len(p) != 1 || !strings.Contains(p[0], "IvyBridge-IBRS") {
 		t.Errorf("a new model is pending: %v", p)
+	}
+}
+
+func TestBuildDomainCloudInit(t *testing.T) {
+	req := CreateRequest{
+		Name: "web_1", OSFamily: "linux", VCPUs: 2, MemoryBytes: 2 << 30, Graphics: "vnc", Install: "import",
+		Disks: []DiskSpec{{Mode: "copy", Source: "/var/lib/libvirt/images/debian-13.qcow2", Pool: "nas", SizeBytes: 20 << 30, Format: "qcow2"}},
+		NICs:  []NICSpec{{Type: "network", Source: "default"}},
+		CloudInit: &cloudinit.Spec{Mode: "simple", Simple: &cloudinit.Simple{
+			User: "roger", Password: "long enough", Network: &cloudinit.StaticNetwork{Address: "10.0.0.5/24", Gateway: "10.0.0.1"},
+		}},
+	}
+	plan, err := BuildDomain(req, x86)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Volumes) != 2 {
+		t.Fatalf("volumes = %+v", plan.Volumes)
+	}
+	disk, seed := plan.Volumes[0], plan.Volumes[1]
+	if disk.Name != "web_1.qcow2" || disk.From != "/var/lib/libvirt/images/debian-13.qcow2" || !strings.Contains(disk.XML, ">21474836480<") {
+		t.Errorf("disk volume = %+v", disk)
+	}
+	if seed.Pool != "nas" || seed.Name != "web_1-cidata.iso" || len(seed.Data) == 0 || string(seed.Data[0x8001:0x8006]) != "CD001" {
+		t.Errorf("seed volume = %+v", seed.Name)
+	}
+	// The seed is a read-only CD after the disk; the disk boots.
+	for _, want := range []string{`<source pool="nas" volume="web_1-cidata.iso">`, `<readonly>`, `device="cdrom"`, `<boot dev="hd">`} {
+		if !strings.Contains(plan.XML, want) {
+			t.Errorf("missing %s in\n%s", want, plan.XML)
+		}
+	}
+	// A fixed address needs the interface's MAC, which was empty.
+	var d libvirtxml.Domain
+	if err := d.Unmarshal(plan.XML); err != nil {
+		t.Fatal(err)
+	}
+	mac := d.Devices.Interfaces[0].MAC
+	if mac == nil || !strings.HasPrefix(mac.Address, "52:54:00:") {
+		t.Fatalf("interface MAC = %+v", mac)
+	}
+	if !strings.Contains(string(seed.Data), "macaddress: "+mac.Address) {
+		t.Error("network-config doesn't match the interface's MAC")
+	}
+	if strings.Contains(string(seed.Data), "long enough") {
+		t.Error("the password is on the seed disk")
+	}
+	if req.CloudInit.Simple.Network.MAC != "" {
+		t.Error("BuildDomain changed the caller's settings")
+	}
+
+	bad := req
+	bad.CloudInit = &cloudinit.Spec{Mode: "custom", UserData: "#cloud-config\npackage: [x]\n"}
+	if _, err := BuildDomain(bad, x86); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("invalid user-data: %v", err)
+	}
+	noSource := req
+	noSource.Disks = []DiskSpec{{Mode: "copy", Pool: "nas", SizeBytes: 1}}
+	if _, err := BuildDomain(noSource, x86); err == nil {
+		t.Error("copy without a source passed")
 	}
 }

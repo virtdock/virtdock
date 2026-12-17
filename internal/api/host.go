@@ -295,6 +295,10 @@ func (s *Server) volumeUsers(ctx context.Context, n *node.Node, x hv.ExtDriver, 
 
 func (s *Server) handleVolumes(w http.ResponseWriter, r *http.Request, ctx context.Context, n *node.Node, x hv.ExtDriver) {
 	pool := r.PathValue("pool")
+	// libvirt lists what it saw at its last scan of the pool. A pool on a
+	// share (NFS) changes under it when another node adds a file, so look
+	// again first. A refresh can fail (an upload is running); list anyway.
+	_ = x.PoolAction(ctx, pool, "refresh")
 	raw, err := x.Volumes(ctx, pool)
 	if err != nil {
 		writeError(w, notFound(err))

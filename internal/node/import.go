@@ -139,6 +139,10 @@ func (n *Node) CheckImport(ctx context.Context, pool, name string) (string, erro
 	if !found {
 		return "", fmt.Errorf("%w: storage pool %s", ErrNotFound, pool)
 	}
+	// Another node may have put the file on a shared pool since libvirt
+	// last looked; without a refresh the name seems free and creating the
+	// volume fails with libvirt's "target path already exists".
+	_ = ext.PoolAction(ctx, pool, "refresh")
 	vols, err := ext.Volumes(ctx, pool)
 	if err != nil {
 		return "", err

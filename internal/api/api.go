@@ -147,6 +147,7 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 	mux.HandleFunc("GET /api/nodes/{id}/terminal", s.withNode(s.handleTerminal))
 	s.vmRoutes(mux)
 	s.hostRoutes(mux)
+	s.cloudInitRoutes(mux)
 
 	s.plugins = plugin.Mount(mux, plugin.Host{Nodes: nodes, Bus: bus})
 	s.pluginRoutes(mux)

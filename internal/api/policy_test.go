@@ -29,6 +29,8 @@ func TestRequiredRole(t *testing.T) {
 		"GET /api/notifications":                            auth.RoleViewer,
 		"POST /api/notifications/{id}/dismiss":              auth.RoleOperator,
 		"POST /api/notifications/dismiss-all":               auth.RoleOperator,
+		"POST /api/cloud-init/validate":                     auth.RoleOperator,
+		"POST /api/cloud-init/render":                       auth.RoleOperator,
 	} {
 		if got := requiredRole(pattern); got != want {
 			t.Errorf("%s: got %s want %s", pattern, got, want)

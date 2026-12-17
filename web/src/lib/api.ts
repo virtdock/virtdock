@@ -641,7 +641,9 @@ export interface Snapshot {
 	external: boolean;
 }
 export interface DiskSpec {
-	mode: 'new' | 'existing' | 'cdrom';
+	/** copy: a new volume copied from `source` (a cloud image), grown to sizeBytes. */
+	mode: 'new' | 'copy' | 'existing' | 'cdrom';
+	source?: string;
 	/** Make this the first boot device (per-device boot order). */
 	bootFirst?: boolean;
 	/** USB disks: present as a removable stick. */
@@ -878,7 +880,50 @@ export interface CreateRequest {
 	serial: boolean;
 	autostart: boolean;
 	start: boolean;
+	cloudInit?: CloudInitSpec;
 }
+
+/** First-boot setup: simple settings, or the user-data and network-config files. */
+export interface CloudInitSpec {
+	mode: 'simple' | 'custom';
+	simple?: CloudInitSimple;
+	userData?: string;
+	networkConfig?: string;
+	pool?: string;
+}
+export interface CloudInitSimple {
+	hostname?: string;
+	user: string;
+	shell?: string;
+	sshKeys?: string[];
+	password?: string;
+	sshPassword?: boolean;
+	timezone?: string;
+	packages?: string[];
+	upgrade?: boolean;
+	guestAgent?: boolean;
+	commands?: string[];
+	network?: { address: string; gateway?: string; dns?: string[] } | null;
+}
+export interface CloudInitIssue {
+	severity: 'error' | 'warning' | 'info';
+	line?: number;
+	column?: number;
+	path?: string;
+	message: string;
+}
+export interface CloudInitResult {
+	kind: 'empty' | 'cloud-config' | 'script' | 'talos' | 'other' | 'network-v1' | 'network-v2' | 'unknown';
+	valid: boolean;
+	issues: CloudInitIssue[];
+}
+
+export const cloudInitApi = {
+	validate: (userData: string, networkConfig: string) =>
+		request<{ userData: CloudInitResult; networkConfig: CloudInitResult; schemaVersion: string }>('POST', '/api/cloud-init/validate', { userData, networkConfig }),
+	render: (simple: CloudInitSimple) =>
+		request<{ userData: string; networkConfig: string; fields: { field: string; message: string }[] }>('POST', '/api/cloud-init/render', simple)
+};
 
 type Pending = { pendingRestart: boolean };
 

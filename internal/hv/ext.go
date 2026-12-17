@@ -122,6 +122,10 @@ type ExtDriver interface {
 	PoolAction(ctx context.Context, name, action string) error
 	Volumes(ctx context.Context, pool string) ([]VolumeState, error)
 	CreateVolume(ctx context.Context, pool, xml string) (string, error)
+	// CopyVolume creates a volume in pool as a copy of the volume at from
+	// (converted to the new volume's format), then grows it to the
+	// capacity in xml if that's bigger. It returns the new volume's path.
+	CopyVolume(ctx context.Context, pool, xml, from string) (string, error)
 	DeleteVolume(ctx context.Context, pool, name string) error
 	// UploadVolume streams r into an existing volume. length 0 means
 	// "until EOF" (file-based pools grow as needed).

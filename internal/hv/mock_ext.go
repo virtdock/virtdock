@@ -905,6 +905,34 @@ func (m *mockDriver) CreateVolume(_ context.Context, pool, x string) (string, er
 	return nv.path, nil
 }
 
+func (m *mockDriver) CopyVolume(ctx context.Context, pool, x, from string) (string, error) {
+	var v libvirtxml.StorageVolume
+	if err := v.Unmarshal(x); err != nil {
+		return "", err
+	}
+	m.h.mu.Lock()
+	var src *mockVol
+	for _, p := range m.h.ext().pools {
+		for _, o := range p.vols {
+			if o.path == from {
+				src = o
+			}
+		}
+	}
+	m.h.mu.Unlock()
+	if src == nil {
+		return "", fmt.Errorf("no storage volume with path %s", from)
+	}
+	if v.Capacity == nil || v.Capacity.Value < src.cap {
+		v.Capacity = &libvirtxml.StorageVolumeSize{Unit: "bytes", Value: src.cap}
+	}
+	nx, err := v.Marshal()
+	if err != nil {
+		return "", err
+	}
+	return m.CreateVolume(ctx, pool, nx)
+}
+
 func (m *mockDriver) DeleteVolume(_ context.Context, pool, name string) error {
 	m.h.mu.Lock()
 	defer m.h.mu.Unlock()

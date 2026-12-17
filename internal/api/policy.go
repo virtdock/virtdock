@@ -134,6 +134,45 @@ func checkHostPaths(ctx context.Context, r *http.Request, x hv.ExtDriver, paths 
 	return nil
 }
 
+// checkCopySource refuses, for non-admins, copying an image whose
+// header names a backing file: the copy would include that file's
+// contents, which can be any host file. Images imported through virtdock
+// never have one (see node.qcow2SelfContained).
+func checkCopySource(ctx context.Context, r *http.Request, x hv.ExtDriver, path string) error {
+	if isAdmin(r) {
+		return nil
+	}
+	pool, name, err := x.VolumeByPath(ctx, path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, errHostPath)
+	}
+	vols, err := x.Volumes(ctx, pool)
+	if err != nil {
+		return err
+	}
+	for _, v := range vols {
+		if v.Name != name {
+			continue
+		}
+		var vx libvirtxml.StorageVolume
+		if err := vx.Unmarshal(v.XML); err != nil {
+			return err
+		}
+		if vx.BackingStore != nil && vx.BackingStore.Path != "" {
+			return fmt.Errorf("%s has a backing file; only admins may copy it", name)
+		}
+		if vx.Target != nil && vx.Target.Format != nil {
+			switch vx.Target.Format.Type {
+			case "", "raw", "qcow2":
+			default:
+				return fmt.Errorf("%s is %s; only admins may copy images other than raw and qcow2", name, vx.Target.Format.Type)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("%s: %w", path, errHostPath)
+}
+
 // confineDisk limits what a disk added by a non-admin can reach: only raw
 // and qcow2 images, and no backing chain from the image header (a qcow2
 // whose header names /dev/sda as its backing file would otherwise show the

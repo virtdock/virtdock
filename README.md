@@ -25,7 +25,9 @@ itself.
   USB and CD/DVD), network interfaces, snapshots, PCI / USB passthrough, shared folders (from the
   host or an NFS storage pool), settings, and a raw XML editor.
 - **Create VM wizard** with OS presets: install from an ISO, a disk image or PXE, with BIOS / UEFI,
-  Secure Boot and TPM.
+  Secure Boot and TPM. Or start from a **cloud image** set up on its first boot with
+  [cloud-init](docs/cloud-init.md): a simple form (account, SSH key, packages, fixed address), or
+  your own cloud-config, checked against cloud-init's schema as you type. Talos machine configs too.
 - **Images:** upload an ISO or disk image from the browser, or download one from a URL into a
   storage pool. `.xz`, `.gz`, `.bz2` and `.zst` images are decompressed on the fly.
 - **Migration** between hosts: running VMs live, shut-off VMs with or without their disks. It

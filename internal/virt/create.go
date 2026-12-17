@@ -1,11 +1,13 @@
 package virt
 
 import (
+	"crypto/rand"
 	"fmt"
 	"html"
 	"regexp"
 	"strings"
 
+	"github.com/virtdock/virtdock/internal/cloudinit"
 	"libvirt.org/go/libvirtxml"
 )
 
@@ -51,6 +53,10 @@ type CreateRequest struct {
 
 	Autostart bool `json:"autostart"`
 	Start     bool `json:"start"`
+
+	// CloudInit sets the VM up on its first boot: virtdock writes a
+	// NoCloud seed disk and attaches it as a CD.
+	CloudInit *cloudinit.Spec `json:"cloudInit,omitempty"`
 }
 
 // NewVolume is a volume the caller must create before defining the domain.
@@ -58,6 +64,11 @@ type NewVolume struct {
 	Pool string `json:"pool"`
 	Name string `json:"name"`
 	XML  string `json:"xml"`
+	// From is the path of the volume to copy into it (disk mode "copy").
+	From string `json:"from,omitempty"`
+	// Data is the volume's content, uploaded after creating it (the
+	// cloud-init seed).
+	Data []byte `json:"-"`
 }
 
 // CreatePlan is the result of BuildDomain.
@@ -229,7 +240,10 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 		if s.Bus == "scsi" {
 			needSCSI = true
 		}
-		if s.Mode == "new" {
+		if s.Mode == "copy" && s.Source == "" {
+			return plan, fmt.Errorf("disk %d: choose the image to copy", i+1)
+		}
+		if s.Mode == "new" || s.Mode == "copy" {
 			if s.Pool == "" {
 				return plan, fmt.Errorf("disk %d: choose a storage pool", i+1)
 			}
@@ -248,7 +262,11 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 			if err != nil {
 				return plan, fmt.Errorf("disk %d: %w", i+1, err)
 			}
-			plan.Volumes = append(plan.Volumes, NewVolume{Pool: s.Pool, Name: s.Name, XML: vx})
+			nv := NewVolume{Pool: s.Pool, Name: s.Name, XML: vx}
+			if s.Mode == "copy" {
+				nv.From = s.Source
+			}
+			plan.Volumes = append(plan.Volumes, nv)
 		}
 		s.Target = NextTarget(nil, s.Bus, targets...)
 		disk, err := DiskDevice(s)
@@ -256,6 +274,19 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 			return plan, fmt.Errorf("disk %d: %w", i+1, err)
 		}
 		targets = append(targets, s.Target)
+		dev.Disks = append(dev.Disks, disk)
+	}
+	if r.CloudInit != nil {
+		seed, err := seedVolume(&r, plan.Volumes)
+		if err != nil {
+			return plan, err
+		}
+		plan.Volumes = append(plan.Volumes, seed)
+		target := NextTarget(nil, cdBus, targets...)
+		disk, err := DiskDevice(DiskSpec{Mode: "cdrom", Pool: seed.Pool, Volume: seed.Name, Bus: cdBus, Target: target})
+		if err != nil {
+			return plan, err
+		}
 		dev.Disks = append(dev.Disks, disk)
 	}
 	if needSCSI {
@@ -385,6 +416,50 @@ func BuildDomain(r CreateRequest, hc HostCaps) (CreatePlan, error) {
 	}
 	plan.XML = x
 	return plan, nil
+}
+
+// seedVolume makes the cloud-init seed disk for r, in the pool the spec
+// names or else the pool of the first new disk. A fixed address is tied to
+// the first interface's MAC, which gets one here if it has none yet.
+func seedVolume(r *CreateRequest, vols []NewVolume) (NewVolume, error) {
+	spec := *r.CloudInit
+	if spec.Mode == "simple" && spec.Simple != nil && spec.Simple.Network != nil && len(r.NICs) > 0 {
+		simple, network := *spec.Simple, *spec.Simple.Network
+		if r.NICs[0].MAC == "" {
+			r.NICs[0].MAC = newMAC()
+		}
+		network.MAC = r.NICs[0].MAC
+		simple.Network = &network
+		spec.Simple = &simple
+	}
+	pool := spec.Pool
+	if pool == "" && len(vols) > 0 {
+		pool = vols[0].Pool
+	}
+	if pool == "" {
+		return NewVolume{}, fmt.Errorf("cloud-init: choose a storage pool for the seed disk")
+	}
+	files, err := spec.Prepare(r.Name)
+	if err != nil {
+		return NewVolume{}, err
+	}
+	data, err := files.Seed()
+	if err != nil {
+		return NewVolume{}, err
+	}
+	name := r.Name + "-cidata.iso"
+	vx, err := VolumeXML(name, uint64(len(data)), "raw")
+	if err != nil {
+		return NewVolume{}, err
+	}
+	return NewVolume{Pool: pool, Name: name, XML: vx, Data: data}, nil
+}
+
+// newMAC is a random address in QEMU's range, as libvirt would pick.
+func newMAC() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
 }
 
 // Settings are the general fields editable on a defined domain.

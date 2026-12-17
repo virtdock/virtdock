@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/digitalocean/go-libvirt"
+	"libvirt.org/go/libvirtxml"
 )
 
 // Extended (configuration management) API for the libvirt driver.
@@ -535,6 +536,65 @@ func (d *libvirtDriver) CreateVolume(_ context.Context, pool, xml string) (strin
 		return "", err
 	}
 	return d.l.StorageVolGetPath(v)
+}
+
+func (d *libvirtDriver) CopyVolume(ctx context.Context, pool, xml, from string) (string, error) {
+	var want libvirtxml.StorageVolume
+	if err := want.Unmarshal(xml); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	p, err := d.l.StoragePoolLookupByName(pool)
+	var src libvirt.StorageVol
+	if err == nil {
+		src, err = d.l.StorageVolLookupByPath(from)
+	}
+	d.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	// Not holding d.mu: copying an image takes a while and must not block
+	// polling. go-libvirt multiplexes calls on the connection.
+	v, err := d.l.StorageVolCreateXMLFrom(p, xml, src, 0)
+	if err != nil {
+		return "", err
+	}
+	defer d.lock()()
+	if want.Capacity != nil {
+		size := want.Capacity.Value * unitBytes(want.Capacity.Unit)
+		if _, capacity, _, err := d.l.StorageVolGetInfo(v); err == nil && capacity < size {
+			if err := d.l.StorageVolResize(v, size, 0); err != nil {
+				_ = d.l.StorageVolDelete(v, libvirt.StorageVolDeleteNormal)
+				return "", fmt.Errorf("growing the copy to %d bytes: %w", size, err)
+			}
+		}
+	}
+	return d.l.StorageVolGetPath(v)
+}
+
+// unitBytes is the size of a libvirt capacity unit; "" and "bytes" are 1.
+func unitBytes(u string) uint64 {
+	switch strings.ToLower(u) {
+	case "", "b", "bytes":
+		return 1
+	case "k", "kib":
+		return 1 << 10
+	case "kb":
+		return 1000
+	case "m", "mib":
+		return 1 << 20
+	case "mb":
+		return 1000 * 1000
+	case "g", "gib":
+		return 1 << 30
+	case "gb":
+		return 1000 * 1000 * 1000
+	case "t", "tib":
+		return 1 << 40
+	case "tb":
+		return 1000 * 1000 * 1000 * 1000
+	}
+	return 1
 }
 
 func (d *libvirtDriver) DeleteVolume(_ context.Context, pool, name string) error {
