@@ -140,7 +140,13 @@
 		busy = false;
 	}
 
-	const ownedDisks = $derived(vm?.disks.filter((d) => d.device === 'disk' && d.source) ?? []);
+	// What "delete its disk images" removes: the disks, plus the cloud-init
+	// seed CD made for this VM (never a shared install ISO).
+	const ownedDisks = $derived(
+		vm?.disks.filter(
+			(d) => d.source && (d.device === 'disk' || (d.device === 'cdrom' && /.-cidata\.iso$/.test(d.source)))
+		) ?? []
+	);
 </script>
 
 <svelte:head><title>{name} · {node?.name ?? id} · virtdock</title></svelte:head>

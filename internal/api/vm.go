@@ -336,23 +336,32 @@ func (s *Server) pendingRestart(ctx context.Context, n *node.Node, x hv.ExtDrive
 	return err1 == nil && err2 == nil && virt.NeedsRestart(live, inact)
 }
 
-// domainVolumes lists the storage volumes behind a domain's disks.
+// domainVolumes lists the storage volumes a domain owns: those behind its
+// disks, and its cloud-init seed CD. Other CD media (install ISOs) are
+// shared between VMs and never count.
 func domainVolumes(ctx context.Context, x hv.ExtDriver, d *libvirtxml.Domain) [][2]string {
 	var out [][2]string
 	for _, dk := range virt.Detail(d).Disks {
-		if dk.Device != "disk" {
-			continue
-		}
 		switch dk.Type {
 		case "volume":
-			out = append(out, [2]string{dk.Pool, dk.Volume})
+			if owned(dk.Device, dk.Volume) {
+				out = append(out, [2]string{dk.Pool, dk.Volume})
+			}
 		case "file", "block":
+			if !owned(dk.Device, path.Base(dk.Source)) {
+				continue
+			}
 			if p, v, err := x.VolumeByPath(ctx, dk.Source); err == nil {
 				out = append(out, [2]string{p, v})
 			}
 		}
 	}
 	return out
+}
+
+// owned reports whether a disk device's volume belongs to its VM alone.
+func owned(device, volume string) bool {
+	return device == "disk" || device == "cdrom" && virt.IsSeed(volume)
 }
 
 func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request, ctx context.Context, n *node.Node, x hv.ExtDriver) {

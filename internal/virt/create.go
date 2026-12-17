@@ -447,7 +447,7 @@ func seedVolume(r *CreateRequest, vols []NewVolume) (NewVolume, error) {
 	if err != nil {
 		return NewVolume{}, err
 	}
-	name := r.Name + "-cidata.iso"
+	name := r.Name + SeedSuffix
 	vx, err := VolumeXML(name, uint64(len(data)), "raw")
 	if err != nil {
 		return NewVolume{}, err
@@ -639,4 +639,13 @@ func cpuElement(mode, model string) (*libvirtxml.DomainCPU, error) {
 			Model: &libvirtxml.DomainCPUModel{Fallback: "forbid", Value: model}}, nil
 	}
 	return nil, fmt.Errorf("unsupported CPU mode %q", mode)
+}
+
+// SeedSuffix ends the name of the cloud-init seed volume made for a VM.
+const SeedSuffix = "-cidata.iso"
+
+// IsSeed reports whether a volume name is a VM's own cloud-init seed, which
+// belongs to that VM and goes when it is deleted (unlike an install ISO).
+func IsSeed(volume string) bool {
+	return strings.HasSuffix(volume, SeedSuffix) && len(volume) > len(SeedSuffix)
 }
