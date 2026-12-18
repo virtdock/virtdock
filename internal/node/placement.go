@@ -3,14 +3,13 @@ package node
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/virtdock/virtdock/internal/store"
 )
 
 // PlacementRule keeps VMs on different nodes, so one node going down takes
@@ -42,16 +41,16 @@ type VMWhere struct {
 	Running bool   `json:"running"`
 }
 
-func (m *Manager) placementPath() string { return filepath.Join(m.cfg.DataDir, "placement.json") }
+// Placement rules are kept in the database (collection placement).
 
 func (m *Manager) loadPlacement() {
-	b, err := os.ReadFile(m.placementPath())
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	rules, err := store.ListJSON[PlacementRule](ctx, m.db, store.Placement, func(id string, err error) {
+		slog.Warn("skipping a placement rule that doesn't decode", "rule", id, "err", err)
+	})
 	if err != nil {
-		return
-	}
-	var rules []PlacementRule
-	if err := json.Unmarshal(b, &rules); err != nil {
-		slog.Warn("placement rules unreadable, ignoring them", "file", m.placementPath(), "err", err)
+		slog.Warn("placement rules unreadable, ignoring them", "err", err)
 		return
 	}
 	m.placeMu.Lock()
@@ -59,20 +58,14 @@ func (m *Manager) loadPlacement() {
 	m.placeMu.Unlock()
 }
 
-// savePlacement writes the rules. Caller holds placeMu.
-func (m *Manager) savePlacement() error {
-	b, err := json.MarshalIndent(m.placement, "", " ")
-	if err != nil {
-		return err
+// savePlacementRule stores rule r, or deletes rule id when r is nil.
+func (m *Manager) savePlacementRule(id string, r *PlacementRule) error {
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	if r == nil {
+		return m.db.Delete(ctx, store.Placement, id)
 	}
-	if err := os.MkdirAll(m.cfg.DataDir, 0o700); err != nil {
-		return err
-	}
-	tmp := m.placementPath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, m.placementPath())
+	return store.PutJSON(ctx, m.db, store.Placement, id, r)
 }
 
 // PlacementRules returns the rules.
@@ -135,7 +128,7 @@ func (m *Manager) SavePlacementRule(r PlacementRule) (PlacementRule, error) {
 		}
 		m.placement[i] = r
 	}
-	if err := m.savePlacement(); err != nil {
+	if err := m.savePlacementRule(r.ID, &r); err != nil {
 		m.placement = prev
 		return r, fmt.Errorf("saving the rules: %w", err)
 	}
@@ -152,7 +145,7 @@ func (m *Manager) DeletePlacementRule(id string) error {
 	}
 	prev := slices.Clone(m.placement)
 	m.placement = slices.Delete(m.placement, i, i+1)
-	if err := m.savePlacement(); err != nil {
+	if err := m.savePlacementRule(id, nil); err != nil {
 		m.placement = prev
 		return fmt.Errorf("saving the rules: %w", err)
 	}

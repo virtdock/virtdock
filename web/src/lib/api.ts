@@ -446,6 +446,9 @@ export const api = {
 	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
 	node: (id: string) => request<NodeSummary>('GET', `/api/nodes/${enc(id)}`),
 	metrics: (id: string, since = 0) => request<MetricPoint[]>('GET', `/api/nodes/${enc(id)}/metrics?since=${since}`),
+	/** Averages over [from, to) from the metric history, at most ~points. */
+	metricsRange: (id: string, from: number, to: number, points = 400) =>
+		request<MetricPoint[]>('GET', `/api/nodes/${enc(id)}/metrics?from=${Math.floor(from)}&to=${Math.floor(to)}&points=${points}`),
 	domains: (id: string) => request<Domain[]>('GET', `/api/nodes/${enc(id)}/domains`),
 	domainAction: (id: string, dom: string, action: string) =>
 		request<void>('POST', `/api/nodes/${enc(id)}/domains/${enc(dom)}/${enc(action)}`, {}),
@@ -943,6 +946,8 @@ export const vmApi = {
 	remove: (id: string, vm: string, storage: boolean) =>
 		request<{ warnings?: string[] } | undefined>('DELETE', `${vmPath(id, vm)}?storage=${storage}`),
 	metrics: (id: string, vm: string, since = 0) => request<VMPoint[]>('GET', `${vmPath(id, vm)}/metrics?since=${since}`),
+	metricsRange: (id: string, vm: string, from: number, to: number, points = 400) =>
+		request<VMPoint[]>('GET', `${vmPath(id, vm)}/metrics?from=${Math.floor(from)}&to=${Math.floor(to)}&points=${points}`),
 	addDisk: (id: string, vm: string, s: DiskSpec) => request<Pending>('POST', `${vmPath(id, vm)}/disks`, s),
 	removeDisk: (id: string, vm: string, target: string, storage: boolean) =>
 		request<Pending>('DELETE', `${vmPath(id, vm)}/disks/${enc(target)}?storage=${storage}`),

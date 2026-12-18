@@ -235,10 +235,15 @@ svelte({ compilerOptions: { css: 'injected', cssHash: ({ hash, filename }) => `m
 
 ### Develop
 
-Add your checkout to `plugins.dev` and restart virtdock. It loads the
-plugin from there instead of from a release, and doesn't cache its UI.
-Rebuild the UI and reload the page. Rebuild the backend and press
-**Restart** on the plugin page.
+Add your checkout to `plugins.dev` (or pass `--plugin-dev dir1,dir2`) and
+restart virtdock. It loads the plugin from there instead of from a release,
+and doesn't cache its UI. Rebuild the UI and reload the page. Rebuild the
+backend and press **Restart** on the plugin page.
+
+With virtdock's `make dev`, plugin checkouts next to the virtdock
+repository (any `../<dir>` with a `plugin.json`) are built with their own
+`make dev` and loaded this way. `make dev PLUGINS=../alerts` picks which;
+`make dev PLUGINS=` runs none.
 
 ### Built into virtdock
 

@@ -109,8 +109,16 @@ func (s *Server) vmRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+p+"/xml", s.withExt(short, s.handleDomainXML))
 	mux.HandleFunc("PUT "+p+"/xml", s.withExt(short, s.handleDomainDefineXML))
 	mux.HandleFunc("GET "+p+"/metrics", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
-		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-		writeJSON(w, http.StatusOK, n.VMHistory(r.PathValue("name"), since))
+		if q, ok, err := metricsRange(r); err != nil {
+			writeError(w, err)
+		} else if ok {
+			pts, err := n.VMHistoryRange(r.Context(), r.PathValue("name"), q.from, q.to, q.points)
+			writeMetrics(w, pts, err)
+		} else if since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64); since > 0 {
+			writeJSON(w, http.StatusOK, n.VMHistory(r.PathValue("name"), since))
+		} else {
+			writeJSON(w, http.StatusOK, n.VMRecentHistory(r.Context(), r.PathValue("name")))
+		}
 	}))
 	mux.HandleFunc("POST "+p+"/disks", s.withExt(long, s.handleDiskAdd))
 	mux.HandleFunc("DELETE "+p+"/disks/{target}", s.withExt(long, s.handleDiskRemove))

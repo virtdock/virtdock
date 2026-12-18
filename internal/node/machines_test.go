@@ -8,6 +8,7 @@ import (
 
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 func TestMachineFamily(t *testing.T) {
@@ -33,7 +34,7 @@ func TestMachineChoices(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	m := NewManager(cfg, events.New(100))
+	m := NewManager(cfg, events.New(100), storetest.New(t))
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

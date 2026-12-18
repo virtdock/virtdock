@@ -18,7 +18,8 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | GET    | `/api/nodes`, `/api/nodes/{id}`               | node summaries                    |
 | PATCH  | `/api/nodes/{id}` `{name, uri, description, identityFile, migrationURI, autostartRetry}` | admin: rename a node or change its connection (the ID stays; a new `uri` reconnects) |
 | GET    | `/api/nodes/{id}/config`                      | admin: the node's settings, for editing |
-| GET    | `/api/nodes/{id}/metrics?since=`              | metric history                    |
+| GET    | `/api/nodes/{id}/metrics?since=`              | recent metrics in memory, newer than `since` (ms) |
+| GET    | `/api/nodes/{id}/metrics?from=&to=&points=`   | metrics over a range (ms), averaged from the database when memory doesn't reach back ([database.md](database.md#metric-history)) |
 | GET    | `/api/nodes/{id}/domains`                     | VMs                               |
 | GET    | `/api/nodes/{id}/create-options`              | host capabilities, pools, networks, ISOs |
 | POST   | `/api/nodes/{id}/domains[?dryRun=true]`       | create a VM (dry run returns the XML). A disk `{mode: "copy", source}` copies an image into a new volume; `cloudInit: {mode: simple\|custom, simple \| userData, networkConfig}` adds a seed CD ([cloud-init.md](cloud-init.md)) |
@@ -26,7 +27,7 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | POST   | `/api/cloud-init/render` (simple settings)    | operator: the user-data and network-config they make, and field errors |
 | GET, PATCH, DELETE | `/api/nodes/{id}/domains/{vm}[?storage=true]` | VM detail / change settings / delete |
 | GET, PUT | `/api/nodes/{id}/domains/{vm}/xml`          | raw domain XML                    |
-| GET    | `/api/nodes/{id}/domains/{vm}/metrics?since=` | VM metric history                 |
+| GET    | `/api/nodes/{id}/domains/{vm}/metrics?since=` | VM metric history; `from=&to=&points=` as for nodes |
 | POST, DELETE | `…/{vm}/disks[/{target}]`, `…/interfaces[/{mac}]`, `…/filesystems[/{tag}]`, `…/hostdevs[/{dev}]` | devices |
 | PUT    | `…/{vm}/disks/{target}/media`, `…/{vm}/interfaces/{mac}/link` | CD/DVD media, link state |
 | GET, POST, DELETE | `…/{vm}/snapshots[/{snap}]`, POST `…/snapshots/{snap}/revert` | snapshots |

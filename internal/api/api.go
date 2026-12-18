@@ -131,9 +131,22 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 		n.Refresh()
 		w.WriteHeader(http.StatusAccepted)
 	}))
+	// ?since=<ms>: the recent samples in memory after since (the live
+	// graphs poll this). ?from=<ms>[&to=<ms>][&points=<n>]: a longer range,
+	// from the database's metric history when memory doesn't reach back.
 	mux.HandleFunc("GET /api/nodes/{id}/metrics", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
-		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
-		writeJSON(w, http.StatusOK, n.History(since))
+		if q, ok, err := metricsRange(r); err != nil {
+			writeError(w, err)
+		} else if ok {
+			pts, err := n.HistoryRange(r.Context(), q.from, q.to, q.points)
+			writeMetrics(w, pts, err)
+		} else if since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64); since > 0 {
+			writeJSON(w, http.StatusOK, n.History(since))
+		} else {
+			// The first load: what's in memory, and before it (just after
+			// a restart) minute averages from the database.
+			writeJSON(w, http.StatusOK, n.RecentHistory(r.Context()))
+		}
 	}))
 	mux.HandleFunc("GET /api/nodes/{id}/domains", s.withNode(func(w http.ResponseWriter, r *http.Request, n *node.Node) {
 		writeJSON(w, http.StatusOK, n.Domains())
@@ -178,6 +191,56 @@ func writeError(w http.ResponseWriter, err error) {
 		code = http.StatusNotFound
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+type rangeQuery struct {
+	from, to time.Time
+	points   int
+}
+
+// metricsRange reads ?from, ?to (unix ms, default now) and ?points
+// (default 500, at most 5000). ok is false without from.
+func metricsRange(r *http.Request) (rangeQuery, bool, error) {
+	v := r.URL.Query()
+	if v.Get("from") == "" {
+		return rangeQuery{}, false, nil
+	}
+	ms := func(k string, def time.Time) (time.Time, error) {
+		if v.Get(k) == "" {
+			return def, nil
+		}
+		n, err := strconv.ParseInt(v.Get(k), 10, 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%s: want unix milliseconds", k)
+		}
+		return time.UnixMilli(n), nil
+	}
+	now := time.Now()
+	from, err := ms("from", now)
+	if err != nil {
+		return rangeQuery{}, false, err
+	}
+	to, err := ms("to", now)
+	if err != nil {
+		return rangeQuery{}, false, err
+	}
+	if !from.Before(to) {
+		return rangeQuery{}, false, errors.New("from must be before to")
+	}
+	points, _ := strconv.Atoi(v.Get("points"))
+	if points <= 0 {
+		points = 500
+	}
+	return rangeQuery{from: from, to: to, points: min(points, 5000)}, true, nil
+}
+
+func writeMetrics[T any](w http.ResponseWriter, pts []T, err error) {
+	if err != nil {
+		slog.Warn("reading the metric history", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the metric history can't be read: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, pts)
 }
 
 func (s *Server) withNode(h func(http.ResponseWriter, *http.Request, *node.Node)) http.HandlerFunc {

@@ -19,14 +19,29 @@ listen: 127.0.0.1:8080
 # cannot reach virtdock without going through the proxy.
 # trustProxy: true
 
-# State: nodes added from the UI, the session key, TOFU known_hosts.
+# Files: the sqlite database (by default), virtdock's SSH key, TOFU
+# known_hosts, TLS certificates, plugins.
 dataDir: ~/.local/share/virtdock
+
+# The database keeps users, nodes added in the UI, tasks, notifications,
+# placement rules and the metric history. Default: sqlite in
+# <dataDir>/virtdock.db, nothing to set up. Use postgres to run more than one
+# virtdock (e.g. replicas in Kubernetes). State files of an older virtdock in
+# dataDir (users.json, nodes.json…) are imported on first start and renamed to
+# *.imported. `virtdock migrate` copies a database to another one.
+# database:
+#   driver: postgres                 # sqlite | postgres (mariadb, mongodb planned)
+#   url: postgres://virtdock:${VIRTDOCK_DB_PASSWORD}@db.lan:5432/virtdock?sslmode=require
+#   history:                         # metric averages behind the graphs
+#     minutes: 720h                  # one-minute averages, 30 days
+#     hours: 9600h                   # one-hour averages, 400 days
+#     # disabled: true
 
 # External URL (used to build OAuth callback URLs). Derived from the request if empty.
 # baseURL: https://virtdock.example.com
 
 pollInterval: 5s     # metric sampling interval
-historySize: 720     # samples kept per node (720 x 5s = 1 hour)
+historySize: 720     # full-resolution samples kept in memory per node and VM (720 x 5s = 1 hour)
 
 # A VM set to start at boot whose disks are on network storage (NFS) can fail
 # because the share isn't mounted yet. virtdock then starts it once its storage

@@ -72,8 +72,8 @@ config:
   # clients can reach the Service without going through the gateway.
   trustProxy: true
   pollInterval: 5s
-  # Nodes from values. Nodes added in the UI are stored under /data (see
-  # persistence) and survive restarts only with a persistent volume.
+  # Nodes from values. Nodes added in the UI are stored in the database (see
+  # database below).
   nodes: []
   #  - name: hv1
   #    uri: ssh://virtdock@hv1.lan
@@ -130,6 +130,25 @@ config:
   #   allowedSources: [github.com/virtdock/*]   # the default
   #   catalogURL: none                  # only the plugin list built into this version
   #   githubToken: ${GITHUB_TOKEN}      # optional, from extraEnv
+
+# The database for users, nodes added in the UI, tasks, notifications,
+# placement rules and the metric history. sqlite (the default) is a file on the
+# /data volume, so keep persistence on. postgres is a server you run (e.g. the
+# CloudNativePG or Bitnami chart, or a managed one); virtdock creates its
+# tables itself. To move an existing sqlite install over, see
+# `virtdock migrate --help` (docs/database.md).
+# How long metric averages are kept is set in config.database.history.
+database:
+  driver: sqlite          # sqlite | postgres
+  # postgres connection URL, e.g.
+  #   postgres://virtdock:PASSWORD@pg-rw.db.svc:5432/virtdock?sslmode=require
+  # Written to the config Secret. Prefer existingSecret.
+  url: ""
+  # An existing Secret holding the URL; takes precedence over url:
+  #   kubectl create secret generic virtdock-db \
+  #     --from-literal=url='postgres://virtdock:PASSWORD@pg-rw.db.svc:5432/virtdock'
+  existingSecret: ""
+  existingSecretKey: url
 
 # The SSH private key virtdock uses to reach ssh:// nodes, and the known_hosts
 # that verifies them. Mounted read-only at /etc/virtdock/ssh.
@@ -204,10 +223,11 @@ readinessProbe:
   timeoutSeconds: 3
   failureThreshold: 3
 
-# /data holds what virtdock remembers: nodes added in the UI, the session
-# signing key (without it every restart signs everybody out), virtdock's own
-# SSH key (hosts set up with Nodes -> Add node only accept that key), trusted
-# host keys, and installed plugins with their data (a few MB each).
+# /data holds the sqlite database (with database.driver sqlite: users, nodes
+# added in the UI, the session signing key, virtdock's own SSH key, the metric
+# history -- a few MB per node and VM for the default 30 days of minutes), trusted
+# host keys, and installed plugins with their data (a few MB each). With
+# postgres the database keeps the state, and /data only the rest.
 persistence:
   enabled: true
   # Use an existing PVC instead of creating one.

@@ -13,7 +13,7 @@ import (
 )
 
 func notesServer() (*Server, *http.ServeMux, notifications.Notification) {
-	st := notifications.New("", nil, time.Now)
+	st := notifications.New(nil, nil, time.Now)
 	n := st.Raise(notifications.Input{Kind: "vm-crashed", Severity: notifications.Error, Node: "virt2", Subject: notifications.Subject{Type: "vm", Name: "web"}, Title: "VM web crashed"})
 	s := &Server{notes: st}
 	mux := http.NewServeMux()

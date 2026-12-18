@@ -23,6 +23,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 // When the runtime starts this test binary as a plugin backend, it serves
@@ -248,7 +249,7 @@ func TestInstallProxyUpdateRemove(t *testing.T) {
 	cfg.Plugins.AllowedSources = []string{"github.com/virtdock/*"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mgr := node.NewManager(cfg, events.New(100))
+	mgr := node.NewManager(cfg, events.New(100), storetest.New(t))
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,7 @@ func TestChecksumMismatchIsRefused(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mgr := node.NewManager(cfg, events.New(100))
+	mgr := node.NewManager(cfg, events.New(100), storetest.New(t))
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

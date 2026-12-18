@@ -1,19 +1,18 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+
+	db "github.com/virtdock/virtdock/internal/store"
 )
 
 // Role is what a user may do. Each role includes the ones before it.
@@ -48,7 +47,7 @@ var ErrLastAdmin = errors.New("virtdock needs at least one admin")
 // from the config (adminUsers / adminGroups).
 var ErrManagedRole = errors.New("this user is an admin through the config file (adminUsers / adminGroups); change it there")
 
-// record is a user as stored in users.json.
+// record is a user as stored in the database.
 type record struct {
 	User
 	// Epoch is part of every session cookie; a new random value signs the
@@ -63,73 +62,106 @@ func newEpoch() int {
 	return int(binary.BigEndian.Uint64(b[:]) >> 2)
 }
 
-// store keeps the users who have signed in, in <dataDir>/users.json.
+// store keeps the users who have signed in, in the database (collection
+// users). It reads through: nothing is cached, so a role change or a
+// "sign out everywhere" made by another virtdock instance sharing the
+// database applies at once. Changes run in a transaction on the
+// collection, so checks like "not the last admin" hold across instances.
 type store struct {
-	mu    sync.Mutex
-	path  string
-	users map[string]*record
+	db db.Store
 }
 
-func openStore(dataDir string) (*store, error) {
-	s := &store{path: filepath.Join(dataDir, "users.json"), users: map[string]*record{}}
-	raw, err := os.ReadFile(s.path)
-	switch {
-	case os.IsNotExist(err):
-		return s, nil
-	case err != nil:
+func openStore(st db.Store) *store { return &store{db: st} }
+
+// all returns every user; callers in a transaction pass it as d.
+func all(ctx context.Context, d db.Docs) (map[string]*record, error) {
+	list, err := db.ListJSON[*record](ctx, d, db.Users, func(id string, err error) {
+		slog.Warn("skipping a user that doesn't decode", "user", id, "err", err)
+	})
+	if err != nil {
 		return nil, err
 	}
-	var file struct {
-		Users []*record `json:"users"`
-	}
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, fmt.Errorf("%s: %w", s.path, err)
-	}
-	for _, r := range file.Users {
+	out := make(map[string]*record, len(list))
+	for _, r := range list {
 		if !r.Role.Valid() {
 			r.Role = RolePending
 		}
-		s.users[r.ID] = r
+		out[r.ID] = r
 	}
-	return s, nil
+	return out, nil
 }
 
-// save writes the file atomically; callers hold s.mu.
-func (s *store) save() error {
-	list := make([]*record, 0, len(s.users))
-	for _, r := range s.users {
-		list = append(list, r)
+func one(ctx context.Context, d db.Docs, id string) (*record, error) {
+	r, err := db.GetJSON[*record](ctx, d, db.Users, id)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, errNoUser
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	b, err := json.MarshalIndent(map[string]any{"users": list}, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
+	if !r.Role.Valid() {
+		r.Role = RolePending
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return r, nil
 }
 
+func put(ctx context.Context, d db.Docs, r *record) error {
+	return db.PutJSON(ctx, d, db.Users, r.ID, r)
+}
+
+func admins(users map[string]*record) int {
+	n := 0
+	for _, r := range users {
+		if r.Role == RoleAdmin {
+			n++
+		}
+	}
+	return n
+}
+
+// update runs fn on one user in a transaction and saves it.
+func (s *store) update(id string, fn func(r *record, users func() (map[string]*record, error)) error) (User, error) {
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	var out User
+	err := s.db.Tx(ctx, db.Users, func(tx db.Docs) error {
+		r, err := one(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := fn(r, func() (map[string]*record, error) { return all(ctx, tx) }); err != nil {
+			return err
+		}
+		out = r.User
+		return put(ctx, tx, r)
+	})
+	return out, err
+}
+
+// get returns a user and their epoch. A database error counts as "no such
+// user" (the request is refused), and is logged.
 func (s *store) get(id string) (User, int, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.users[id]
-	if !ok {
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	r, err := one(ctx, s.db, id)
+	if err != nil {
+		if !errors.Is(err, errNoUser) {
+			slog.Error("reading a user from the database", "user", id, "err", err)
+		}
 		return User{}, 0, false
 	}
 	return r.User, r.Epoch, true
 }
 
 func (s *store) list() []User {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]User, 0, len(s.users))
-	for _, r := range s.users {
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	users, err := all(ctx, s.db)
+	if err != nil {
+		slog.Error("reading users from the database", "err", err)
+	}
+	out := make([]User, 0, len(users))
+	for _, r := range users {
 		out = append(out, r.User)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -141,47 +173,53 @@ func (s *store) list() []User {
 	return out
 }
 
-func (s *store) adminsLocked() int {
-	n := 0
-	for _, r := range s.users {
-		if r.Role == RoleAdmin {
-			n++
-		}
-	}
-	return n
-}
-
+// hasAdmin reports whether some user is an admin. On a database error it
+// says yes: that keeps the setup token (which makes its holder admin)
+// out of play rather than offering it by mistake.
 func (s *store) hasAdmin() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.adminsLocked() > 0
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	users, err := all(ctx, s.db)
+	if err != nil {
+		slog.Error("reading users from the database", "err", err)
+		return true
+	}
+	return admins(users) > 0
 }
 
 // signIn records a sign-in. The profile (name, email, groups…) is refreshed
 // from the identity provider every time. configAdmin is whether the config's
 // admin rules match this user; def is the role for a new user.
 func (s *store) signIn(u User, configAdmin bool, def Role) (User, int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now().UTC().Truncate(time.Second)
-	r, ok := s.users[u.ID]
-	if !ok {
-		r = &record{User: User{ID: u.ID, Role: def, Created: now}, Epoch: newEpoch()}
-		s.users[u.ID] = r
-	}
-	r.Login, r.Name, r.Email, r.Avatar, r.Provider, r.Groups = u.Login, u.Name, u.Email, u.Avatar, u.Provider, u.Groups
-	r.LastLogin = now
-	switch {
-	case configAdmin:
-		r.Role, r.ConfigAdmin = RoleAdmin, true
-	case r.ConfigAdmin:
-		// The config no longer makes this user an admin.
-		r.Role, r.ConfigAdmin = def, false
-	}
-	if err := s.save(); err != nil {
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	var out User
+	var epoch int
+	err := s.db.Tx(ctx, db.Users, func(tx db.Docs) error {
+		now := time.Now().UTC().Truncate(time.Second)
+		r, err := one(ctx, tx, u.ID)
+		switch {
+		case errors.Is(err, errNoUser):
+			r = &record{User: User{ID: u.ID, Role: def, Created: now}, Epoch: newEpoch()}
+		case err != nil:
+			return err
+		}
+		r.Login, r.Name, r.Email, r.Avatar, r.Provider, r.Groups = u.Login, u.Name, u.Email, u.Avatar, u.Provider, u.Groups
+		r.LastLogin = now
+		switch {
+		case configAdmin:
+			r.Role, r.ConfigAdmin = RoleAdmin, true
+		case r.ConfigAdmin:
+			// The config no longer makes this user an admin.
+			r.Role, r.ConfigAdmin = def, false
+		}
+		out, epoch = r.User, r.Epoch
+		return put(ctx, tx, r)
+	})
+	if err != nil {
 		return User{}, 0, err
 	}
-	return r.User, r.Epoch, nil
+	return out, epoch, nil
 }
 
 // reconcile drops the admin role of users who got it from the config's
@@ -189,93 +227,101 @@ func (s *store) signIn(u User, configAdmin bool, def Role) (User, int, error) {
 // takes effect at startup rather than at their next sign-in. rulesFor
 // returns the rules for a provider ID ("local" for host accounts).
 func (s *store) reconcile(rulesFor func(provider string) (adminRules, bool)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	changed := false
-	for _, r := range s.users {
-		if !r.ConfigAdmin {
-			continue
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	return s.db.Tx(ctx, db.Users, func(tx db.Docs) error {
+		users, err := all(ctx, tx)
+		if err != nil {
+			return err
 		}
-		rr, ok := rulesFor(r.Provider)
-		if ok && matchesAdmin(rr, &r.User) {
-			continue
+		for _, r := range users {
+			if !r.ConfigAdmin {
+				continue
+			}
+			rr, ok := rulesFor(r.Provider)
+			if ok && matchesAdmin(rr, &r.User) {
+				continue
+			}
+			def := rr.def
+			if !def.Valid() || !ok {
+				def = RolePending
+			}
+			r.Role, r.ConfigAdmin, r.Epoch = def, false, newEpoch()
+			slog.Warn("admin role removed: the config no longer makes this user an admin", "user", r.ID, "role", def)
+			if err := put(ctx, tx, r); err != nil {
+				return err
+			}
 		}
-		def := rr.def
-		if !def.Valid() || !ok {
-			def = RolePending
-		}
-		r.Role, r.ConfigAdmin, r.Epoch = def, false, newEpoch()
-		changed = true
-		slog.Warn("admin role removed: the config no longer makes this user an admin", "user", r.ID, "role", def)
-	}
-	if !changed {
 		return nil
-	}
-	return s.save()
+	})
 }
 
 func (s *store) setRole(id string, role Role) (User, error) {
 	if !role.Valid() {
 		return User{}, fmt.Errorf("unknown role %q", role)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.users[id]
-	if !ok {
-		return User{}, errNoUser
-	}
-	if r.Role == role {
-		return r.User, nil
-	}
-	if r.ConfigAdmin {
-		return User{}, ErrManagedRole
-	}
-	if r.Role == RoleAdmin && s.adminsLocked() == 1 {
-		return User{}, ErrLastAdmin
-	}
-	r.Role = role
-	return r.User, s.save()
+	return s.update(id, func(r *record, users func() (map[string]*record, error)) error {
+		if r.Role == role {
+			return nil
+		}
+		if r.ConfigAdmin {
+			return ErrManagedRole
+		}
+		if r.Role == RoleAdmin {
+			u, err := users()
+			if err != nil {
+				return err
+			}
+			if admins(u) == 1 {
+				return ErrLastAdmin
+			}
+		}
+		r.Role = role
+		return nil
+	})
 }
 
 // claimAdmin makes id an admin, but only while there is none.
 func (s *store) claimAdmin(id string) (User, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.users[id]
-	if !ok {
-		return User{}, errNoUser
-	}
-	if s.adminsLocked() > 0 {
-		return User{}, errors.New("virtdock already has an admin; ask them to approve you")
-	}
-	r.Role = RoleAdmin
-	return r.User, s.save()
+	return s.update(id, func(r *record, users func() (map[string]*record, error)) error {
+		u, err := users()
+		if err != nil {
+			return err
+		}
+		if admins(u) > 0 {
+			return errors.New("virtdock already has an admin; ask them to approve you")
+		}
+		r.Role = RoleAdmin
+		return nil
+	})
 }
 
 // revoke signs the user out of every session.
 func (s *store) revoke(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.users[id]
-	if !ok {
-		return errNoUser
-	}
-	r.Epoch = newEpoch()
-	return s.save()
+	_, err := s.update(id, func(r *record, _ func() (map[string]*record, error)) error {
+		r.Epoch = newEpoch()
+		return nil
+	})
+	return err
 }
 
 func (s *store) remove(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r, ok := s.users[id]
-	if !ok {
-		return errNoUser
-	}
-	if r.Role == RoleAdmin && s.adminsLocked() == 1 {
-		return ErrLastAdmin
-	}
-	delete(s.users, id)
-	return s.save()
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	return s.db.Tx(ctx, db.Users, func(tx db.Docs) error {
+		users, err := all(ctx, tx)
+		if err != nil {
+			return err
+		}
+		r, ok := users[id]
+		if !ok {
+			return errNoUser
+		}
+		if r.Role == RoleAdmin && admins(users) == 1 {
+			return ErrLastAdmin
+		}
+		return tx.Delete(ctx, db.Users, id)
+	})
 }
 
 var errNoUser = errors.New("no such user")

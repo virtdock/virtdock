@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { api, type Hardware, type NodeSummary } from '../api';
+	import { api, type Hardware, type MetricPoint, type NodeSummary } from '../api';
 	import RangePicker from '../components/RangePicker.svelte';
 	import StatTile from '../components/StatTile.svelte';
 	import TimeChart from '../components/TimeChart.svelte';
 	import { bytes, duration, pct, rate } from '../format';
+	import { RangeHistory } from '../stores/history.svelte';
 	import { live } from '../stores/live.svelte';
-	import { timeRange } from '../stores/range.svelte';
+	import { LIVE_MAX, timeRange } from '../stores/range.svelte';
 
 	let { node }: { node: NodeSummary } = $props();
 	const range = $derived(timeRange.minutes);
@@ -31,11 +32,17 @@
 	const assignedPct = $derived(memTotal ? (node.domains.memAssigned / memTotal) * 100 : undefined);
 	const threads = $derived(node.info?.cpus ?? 0);
 
+	// Beyond the live hour: averages from the metric history.
+	const nodeId = $derived(node.id);
+	const longer = $derived(range > LIVE_MAX ? new RangeHistory((f, t) => api.metricsRange(nodeId, f, t), range, [] as MetricPoint[]) : null);
+	$effect(() => longer?.start());
+
 	// The chart always spans the selected window, even when less history
 	// has been collected, so switching ranges is visible immediately.
-	const to = $derived((live.history[node.id] ?? []).at(-1)?.t ?? Date.now());
+	const liveHist = $derived(live.history[node.id] ?? []);
+	const to = $derived(longer ? longer.to : (liveHist.at(-1)?.t ?? Date.now()));
 	const from = $derived(to - range * 60000);
-	const hist = $derived((live.history[node.id] ?? []).filter((p) => p.t >= from));
+	const hist = $derived((longer ? longer.data : liveHist).filter((p) => p.t >= from));
 	const s = (label: string, slot: number, f: (p: (typeof hist)[number]) => number, id = label) => ({
 		id,
 		label,
@@ -44,7 +51,8 @@
 	});
 	const l = $derived(node.latest);
 	const info = $derived(node.info);
-	const recent = (f: (p: (typeof hist)[number]) => number) => hist.slice(-60).map(f);
+	// The tiles' trends are always the live samples.
+	const recent = (f: (p: (typeof hist)[number]) => number) => liveHist.slice(-60).map(f);
 </script>
 
 <div class="grid">
@@ -64,6 +72,7 @@
 
 	<div class="range-row">
 		<RangePicker />
+		{#if longer?.error}<span class="muted vm-note">The metric history can't be read: {longer.error}</span>{/if}
 		<span class="muted vm-note">
 			Up {duration(node.uptime)} · {node.domains.running} of {node.domains.total} VMs running · all {node.domains.total} VMs would need {bytes(node.domains.memDefined)} and {node.domains.vcpusDefined} vCPUs
 		</span>

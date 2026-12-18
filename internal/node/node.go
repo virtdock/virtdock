@@ -14,6 +14,7 @@ import (
 
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/history"
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/transport"
 )
@@ -112,6 +113,9 @@ type Node struct {
 	// names whose saved definition may have changed (checkPending).
 	pending map[string]pendingCheck
 	recheck map[string]bool
+
+	// rec keeps metric averages in the database (nil: off).
+	rec *history.Recorder
 
 	// Notifications (watch.go).
 	hooks         *hooks
@@ -458,6 +462,7 @@ func (n *Node) pollOnce(ctx context.Context, drv hv.Driver) error {
 		if len(n.history) > n.histN {
 			n.history = n.history[len(n.history)-n.histN:]
 		}
+		n.rec.Add(history.NodeSeries(n.cfg.ID), time.UnixMilli(p.T), nodeValues(p))
 	}
 	return nil
 }

@@ -1,5 +1,8 @@
 {{- $fullname := include "virtdock.fullname" . -}}
 {{- $hasSSH := include "virtdock.hasSSH" . -}}
+{{- if and (eq (.Values.database.driver | default "sqlite") "postgres") (not (or .Values.database.url .Values.database.existingSecret)) -}}
+{{- fail "database.driver is postgres: set database.url or database.existingSecret" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,8 +10,9 @@ metadata:
   labels:
     {{- include "virtdock.labels" . | nindent 4 }}
 spec:
-  # Always exactly one: node connections, metric history, jobs and consoles
-  # live in the server's memory.
+  # Always exactly one: node connections, live events, running jobs and
+  # consoles live in the server's memory. (The state is in the database; with
+  # postgres that's the first step towards replicas, not all of it.)
   replicas: 1
   # The old pod has to be gone before the new one starts, so there are never
   # two and a ReadWriteOnce volume is free to attach.
@@ -73,6 +77,21 @@ spec:
             # No real home directory in the image.
             - name: HOME
               value: /data
+            - name: VIRTDOCK_DATABASE_DRIVER
+              value: {{ .Values.database.driver | default "sqlite" | quote }}
+            {{- if .Values.database.existingSecret }}
+            - name: VIRTDOCK_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.existingSecretKey | default "url" }}
+            {{- else if .Values.database.url }}
+            - name: VIRTDOCK_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "virtdock.configSecretName" . }}
+                  key: database-url
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

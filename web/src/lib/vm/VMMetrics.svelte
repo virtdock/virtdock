@@ -1,6 +1,10 @@
 <script lang="ts">
+	import { vmApi, type VMPoint } from '../api';
+	import RangePicker from '../components/RangePicker.svelte';
 	import TimeChart from '../components/TimeChart.svelte';
 	import { bytes, rate } from '../format';
+	import { RangeHistory } from '../stores/history.svelte';
+	import { LIVE_MAX } from '../stores/range.svelte';
 	import { VMMetricsPoller } from './metrics.svelte';
 	import { isRunning, type VMProps } from './util';
 
@@ -12,15 +16,13 @@
 	const m = $derived(new VMMetricsPoller(nodeId, vmName));
 	$effect(() => m.start());
 
-	const ranges = [
-		{ id: 5, label: '5m' },
-		{ id: 15, label: '15m' },
-		{ id: 60, label: '1h' }
-	];
 	let range = $state(15);
-	const to = $derived(m.points.at(-1)?.t ?? Date.now());
+	// Beyond the live hour: averages from the metric history.
+	const longer = $derived(range > LIVE_MAX ? new RangeHistory((f, t) => vmApi.metricsRange(nodeId, vmName, f, t), range, [] as VMPoint[]) : null);
+	$effect(() => longer?.start());
+	const to = $derived(longer ? longer.to : (m.points.at(-1)?.t ?? Date.now()));
 	const from = $derived(to - range * 60000);
-	const hist = $derived(m.points.filter((p) => p.t >= from));
+	const hist = $derived((longer ? longer.data : m.points).filter((p) => p.t >= from));
 	type P = (typeof hist)[number];
 	const s = (label: string, slot: number, f: (p: P) => number, id = label) => ({
 		id,
@@ -31,13 +33,9 @@
 </script>
 
 <div class="grid">
-	<div class="filters">
-		<span class="muted">Time range</span>
-		<div class="seg" role="radiogroup" aria-label="Time range">
-			{#each ranges as r (r.id)}
-				<button role="radio" aria-checked={range === r.id} class:on={range === r.id} onclick={() => (range = r.id)}>{r.label}</button>
-			{/each}
-		</div>
+	<div class="range-row">
+		<RangePicker bind:value={range} />
+		{#if longer?.error}<span class="muted">The metric history can't be read: {longer.error}</span>{/if}
 		{#if !isRunning(vm.state)}<span class="muted">The VM is not running; no new samples are collected.</span>{/if}
 	</div>
 
@@ -66,3 +64,12 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	.range-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1.25rem;
+	}
+</style>

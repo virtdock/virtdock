@@ -77,7 +77,7 @@ func bootSetup(t *testing.T) (*bootFake, *bootRetry, bootEnv, *notifications.Sto
 			{XML: bootPoolXML("default", "/var/lib/libvirt/images"), Active: true, Autostart: true},
 		},
 	}
-	s := notifications.New("", nil, func() time.Time { return now })
+	s := notifications.New(nil, nil, func() time.Time { return now })
 	env := bootEnv{node: "virt2", elsewhere: func(string) string { return "" }, notes: s, log: func(string, string) {}}
 	return f, &bootRetry{}, env, s, now
 }

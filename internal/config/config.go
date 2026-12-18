@@ -35,8 +35,12 @@ func (d Duration) MarshalYAML() (any, error) { return d.String(), nil }
 type Config struct {
 	// Listen address, e.g. "127.0.0.1:8080" or ":8080".
 	Listen string `yaml:"listen"`
-	// DataDir holds state: user-added nodes, session secret, TOFU known_hosts.
+	// DataDir holds files: the sqlite database (by default), virtdock's SSH
+	// key, TOFU known_hosts, TLS certificates, plugins.
 	DataDir string `yaml:"dataDir"`
+	// Database is where state (users, nodes added in the UI, tasks,
+	// notifications…) and the metric history are kept.
+	Database DatabaseConfig `yaml:"database"`
 	// BaseURL is the externally visible URL, used for OAuth callbacks.
 	// If empty it is derived from the request (and X-Forwarded-* with
 	// TrustProxy).
@@ -60,6 +64,35 @@ type Config struct {
 	SSH     SSHConfig     `yaml:"ssh"`
 	Nodes   []NodeConfig  `yaml:"nodes"`
 	Plugins PluginsConfig `yaml:"plugins"`
+}
+
+// DatabaseConfig chooses the database.
+//
+// Default: sqlite in <dataDir>/virtdock.db, which needs nothing set up and
+// suits virtdock running on a node. Use postgres for more than one
+// virtdock instance (replicas behind a load balancer). State files of an
+// older virtdock in the data directory are imported on first start.
+type DatabaseConfig struct {
+	// Driver: sqlite or postgres (mariadb and mongodb are planned). Empty:
+	// guessed from the URL, sqlite when that is empty too.
+	Driver string `yaml:"driver"`
+	// URL: for sqlite a file path (default <dataDir>/virtdock.db); for
+	// postgres a URL like postgres://virtdock:${PGPASSWORD}@db:5432/virtdock
+	// or a libpq key=value string. ${VAR} is read from the environment.
+	URL string `yaml:"url"`
+	// History is the long-term metric history behind the graphs.
+	History HistoryConfig `yaml:"history"`
+}
+
+// HistoryConfig sets how long metric averages are kept. Recent samples
+// (historySize of them) are always kept in memory at full resolution.
+type HistoryConfig struct {
+	// Disabled keeps no metric history in the database.
+	Disabled bool `yaml:"disabled"`
+	// Minutes keeps one-minute averages this long (default 30 days).
+	Minutes Duration `yaml:"minutes"`
+	// Hours keeps one-hour averages this long (default 400 days).
+	Hours Duration `yaml:"hours"`
 }
 
 // PluginsConfig controls plugins that admins install at runtime. A plugin
@@ -257,6 +290,12 @@ func (c *Config) normalize() error {
 	}
 	if c.HistorySize <= 0 {
 		c.HistorySize = 720
+	}
+	if c.Database.History.Minutes.Duration <= 0 {
+		c.Database.History.Minutes.Duration = 30 * 24 * time.Hour
+	}
+	if c.Database.History.Hours.Duration <= 0 {
+		c.Database.History.Hours.Duration = 400 * 24 * time.Hour
 	}
 	if c.SSH.UseSSHConfig == nil {
 		c.SSH.UseSSHConfig = boolPtr(true)

@@ -24,6 +24,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 	"github.com/virtdock/virtdock/internal/transport"
 )
 
@@ -32,7 +33,7 @@ func setupServer(t *testing.T) (*Server, *http.ServeMux) {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	bus := events.New(10)
-	mgr := node.NewManager(cfg, bus)
+	mgr := node.NewManager(cfg, bus, storetest.New(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	if err := mgr.Start(ctx); err != nil {

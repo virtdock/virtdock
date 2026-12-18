@@ -56,14 +56,29 @@ help: ## Display this help.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make $(CYAN)<target>$(RESET)\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  $(CYAN)%-18s$(RESET) %s\n", $$1, $$2 } /^##@/ { printf "\n$(BOLD)%s$(RESET)\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 
 ##@ Development
-.PHONY: dev dev-backend dev-web
+.PHONY: dev dev-backend dev-web dev-plugins
 dev: ## Backend on :8080 + Vite with hot reload on :5173 (config: ./config.yaml).
 	@$(MAKE) --no-print-directory -j2 dev-backend dev-web
 
 # Uses ./config.yaml (git-ignored; missing or empty = defaults, no nodes).
 # Nodes added or removed in the UI are saved in that file.
-dev-backend: node-cli ## Run only the Go backend for development.
-	@go run -tags noweb ./cmd/virtdock --config config.yaml --writable-config --debug
+# Plugin checkouts next to this repository (a directory with plugin.json,
+# e.g. ../alerts) are built for this machine and run as dev plugins.
+# PLUGINS="../alerts" picks them; PLUGINS= runs none.
+PLUGINS ?= $(patsubst %/plugin.json,%,$(wildcard ../*/plugin.json))
+comma := ,
+empty :=
+space := $(empty) $(empty)
+
+dev-backend: node-cli dev-plugins ## Run only the Go backend for development.
+	@go run -tags noweb ./cmd/virtdock --config config.yaml --writable-config --debug \
+		--plugin-dev "$(subst $(space),$(comma),$(strip $(PLUGINS)))"
+
+dev-plugins: ## Build the plugin checkouts in PLUGINS (backend + UI) for make dev.
+	@for p in $(PLUGINS); do \
+		printf "$(CYAN)building plugin $$p...$(RESET)\n"; \
+		$(MAKE) --no-print-directory -C $$p dev >/dev/null || exit 1; \
+	done
 
 dev-web: $(WEB_DIR)/node_modules ## Run only the Vite dev server.
 	@cd $(WEB_DIR) && npm run dev -- --host

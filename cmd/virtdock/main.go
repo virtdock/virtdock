@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/virtdock/virtdock/internal/auth"
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/history"
 	"github.com/virtdock/virtdock/internal/node"
 	"github.com/virtdock/virtdock/internal/notifications"
 	"github.com/virtdock/virtdock/internal/plugin"
@@ -37,12 +39,19 @@ func main() {
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		return runMigrate(os.Args[2:])
+	}
 	cfgPath := flag.String("config", envOr("VIRTDOCK_CONFIG", "virtdock.yaml"), "config file")
+	dbURL := flag.String("database-url", os.Getenv("VIRTDOCK_DATABASE_URL"), "database URL or sqlite path (overrides config)")
+	dbDriver := flag.String("database-driver", os.Getenv("VIRTDOCK_DATABASE_DRIVER"), "database driver: sqlite or postgres (overrides config)")
 	listen := flag.String("listen", os.Getenv("VIRTDOCK_LISTEN"), "listen address (overrides config)")
 	dataDir := flag.String("data-dir", os.Getenv("VIRTDOCK_DATA_DIR"), "state directory (overrides config)")
 	webDir := flag.String("web-dir", "", "serve the UI from this directory instead of the embedded copy")
 	writableConfig := flag.Bool("writable-config", os.Getenv("VIRTDOCK_WRITABLE_CONFIG") != "",
 		"store nodes added in the UI in the config file instead of <dataDir>/nodes.json (development)")
+	pluginDev := flag.String("plugin-dev", os.Getenv("VIRTDOCK_PLUGIN_DEV"),
+		"comma-separated plugin checkouts to run, added to plugins.dev (development)")
 	debug := flag.Bool("debug", os.Getenv("VIRTDOCK_DEBUG") != "", "debug logging")
 	showVersion := flag.Bool("version", false, "print version")
 	flag.Parse()
@@ -66,11 +75,36 @@ func run() error {
 	if *dataDir != "" {
 		cfg.DataDir = config.ExpandHome(*dataDir)
 	}
+	if *dbURL != "" {
+		cfg.Database.URL = *dbURL
+	}
+	for _, d := range strings.Split(*pluginDev, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			abs, err := filepath.Abs(config.ExpandHome(d))
+			if err != nil {
+				return err
+			}
+			cfg.Plugins.Dev = append(cfg.Plugins.Dev, abs)
+		}
+	}
+	if *dbDriver != "" {
+		cfg.Database.Driver = *dbDriver
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
 
-	as, err := auth.New(cfg)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := openDatabase(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	importLegacy(ctx, st, cfg.DataDir)
+
+	as, err := auth.New(cfg, st)
 	if err != nil {
 		return err
 	}
@@ -79,16 +113,23 @@ func run() error {
 			"configure PAM or OAuth providers, or set auth.local.allowInsecure: true if a proxy handles auth", as.LocalMode(), cfg.Listen)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	bus := events.New(500)
-	mgr := node.NewManager(cfg, bus)
+	mgr := node.NewManager(cfg, bus, st)
 	if *writableConfig {
 		mgr.UseConfigFile(*cfgPath)
 		slog.Info("nodes are stored in the config file", "config", *cfgPath)
 	}
-	notes := notifications.New(filepath.Join(cfg.DataDir, "notifications.json"), bus, time.Now)
+	if h := cfg.Database.History; !h.Disabled {
+		rec := history.New(st, h.Minutes.Duration, h.Hours.Duration)
+		// Stopped and drained before the database closes (defers run in
+		// reverse order).
+		rctx, rcancel := context.WithCancel(ctx)
+		go rec.Run(rctx)
+		defer rec.Wait()
+		defer rcancel()
+		mgr.SetHistory(rec)
+	}
+	notes := notifications.New(st, bus, time.Now)
 	mgr.SetNotifications(notes)
 	if err := mgr.Start(ctx); err != nil {
 		return err
@@ -111,7 +152,7 @@ func run() error {
 	apiOpts := []api.Option{api.WithNotifications(notes)}
 	// virtdock's own SSH key: offered to every node, and installed on new
 	// ones by their setup command (Nodes → Add node).
-	if pub, err := transport.EnsureOwnKey(cfg.DataDir); err != nil {
+	if pub, err := transport.SyncOwnKey(ctx, st, cfg.DataDir); err != nil {
 		slog.Warn("no SSH key of virtdock's own; setup commands for new nodes are off", "err", err)
 	} else {
 		apiOpts = append(apiOpts, api.WithSSHKey(pub))
@@ -154,7 +195,7 @@ func run() error {
 		ln = tls.NewListener(ln, tlsCfg)
 		scheme = "https://"
 	}
-	slog.Info("virtdock listening", "url", scheme+ln.Addr().String(), "auth", as.LocalMode(), "nodes", len(mgr.List()), "dataDir", cfg.DataDir)
+	slog.Info("virtdock listening", "url", scheme+ln.Addr().String(), "auth", as.LocalMode(), "nodes", len(mgr.List()), "dataDir", cfg.DataDir, "database", st.Driver())
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()

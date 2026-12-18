@@ -44,6 +44,22 @@ export function clock(t: number | string, seconds = false): string {
 	return (seconds ? timeSecFmt : timeFmt).format(d);
 }
 
+const dayFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' });
+const dayTimeFmt = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** A time axis label fitting a span (ms): seconds for minutes, the day
+ * for days. */
+export function axisTime(t: number, span: number): string {
+	if (span > 36 * 3600000) return dayFmt.format(new Date(t));
+	return clock(t, span < 10 * 60000);
+}
+
+/** A sample's time in a tooltip: with the day once the span is longer than
+ * one. */
+export function pointTime(t: number, span: number): string {
+	return span > 20 * 3600000 ? dayTimeFmt.format(new Date(t)) : clock(t, true);
+}
+
 export function dateTime(t: number | string): string {
 	return dateTimeFmt.format(new Date(t));
 }

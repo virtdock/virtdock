@@ -1,11 +1,13 @@
 package notifications
 
 import (
-	"path/filepath"
+	"context"
 	"testing"
 	"time"
 
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/store"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 var t0 = time.Date(2026, 12, 12, 13, 1, 28, 0, time.UTC)
@@ -15,10 +17,10 @@ func autostart(at time.Time) Input {
 		Title: "VM alpine didn't start at boot", Message: "Cannot access storage file", At: at}
 }
 
-func newStore(t *testing.T, now *time.Time) (*Store, string) {
+func newStore(t *testing.T, now *time.Time) (*Store, store.Store) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "notifications.json")
-	return New(path, nil, func() time.Time { return *now }), path
+	db := storetest.New(t)
+	return New(db, nil, func() time.Time { return *now }), db
 }
 
 func TestRaiseMergesSameIdentity(t *testing.T) {
@@ -78,10 +80,10 @@ func TestPruneDropsDismissedAfter7Days(t *testing.T) {
 
 func TestPersistsAndReloads(t *testing.T) {
 	now := t0
-	s, path := newStore(t, &now)
+	s, db := newStore(t, &now)
 	n := s.Raise(autostart(t0))
 	s.SetCursor("virt2", "c1")
-	r := New(path, nil, func() time.Time { return now })
+	r := New(db, nil, func() time.Time { return now })
 	got, ok := r.Get(n.ID)
 	if !ok || got.Title != n.Title || r.Cursor("virt2") != "c1" {
 		t.Fatalf("reloaded %+v cursor %q", got, r.Cursor("virt2"))
@@ -92,7 +94,7 @@ func TestPublishesOnChange(t *testing.T) {
 	bus := events.New(10)
 	ch, cancel := bus.Subscribe()
 	defer cancel()
-	s := New("", bus, func() time.Time { return t0 })
+	s := New(nil, bus, func() time.Time { return t0 })
 	n := s.Raise(autostart(t0))
 	if _, err := s.Dismiss(n.ID, "Roger"); err != nil {
 		t.Fatal(err)
@@ -124,5 +126,21 @@ func TestListOrder(t *testing.T) {
 	}
 	if s.DismissAll("y") != 2 {
 		t.Fatal("dismiss all")
+	}
+}
+
+func TestPruneDeletesFromDatabase(t *testing.T) {
+	now := t0
+	s, db := newStore(t, &now)
+	n := s.Raise(autostart(t0))
+	if _, err := s.Dismiss(n.ID, "Roger"); err != nil {
+		t.Fatal(err)
+	}
+	now = t0.Add(keepDismissed + time.Hour)
+	if l := s.List(); len(l) != 0 {
+		t.Fatalf("not pruned: %+v", l)
+	}
+	if _, err := db.Get(context.Background(), store.Notifications, n.ID); err == nil {
+		t.Fatal("pruned notification is still in the database")
 	}
 }

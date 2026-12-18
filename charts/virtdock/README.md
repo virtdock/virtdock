@@ -123,7 +123,7 @@ documents everything under `config`.
 | `image.digest` | `""` | Pin by digest; wins over the tag |
 | `config` | | virtdock's config file, stored in a Secret. `${VAR}` is expanded from the environment |
 | `config.baseURL` | `""` | External URL for OAuth callbacks; defaults to the first HTTPRoute hostname |
-| `config.nodes` | `[]` | Nodes from values. Nodes added in the UI are stored in `/data` |
+| `config.nodes` | `[]` | Nodes from values. Nodes added in the UI are stored in the database |
 | `config.trustProxy` | `true` | Trust the gateway's `X-Forwarded-*` headers (HTTPS, client address) |
 | `config.auth.providers` | `[]` | OAuth/OIDC providers (`oidc`, `github`, `google`, `facebook`), with `adminUsers` / `adminGroups` / `defaultRole` |
 | `config.auth.setupToken` | `""` | Token to claim the first admin; generated and logged when empty |
@@ -133,6 +133,10 @@ documents everything under `config`.
 | `ssh.privateKey` / `ssh.knownHosts` | `""` | Or let the chart create that Secret |
 | `service.type` / `service.port` | `ClusterIP` / `80` | The container listens on 8080 |
 | `httpRoute.enabled` | `false` | Gateway API HTTPRoute (`parentRefs`, `hostnames`, `matches`, `timeouts`) |
+| `database.driver` | `sqlite` | `sqlite` (a file in `/data`) or `postgres` ([docs/database.md](https://github.com/virtdock/virtdock/blob/main/docs/database.md)) |
+| `database.url` | `""` | postgres connection URL, stored in the config Secret |
+| `database.existingSecret` / `database.existingSecretKey` | `""` / `url` | Or a Secret holding the URL |
+| `config.database.history` | 30 days of minutes, 400 of hours | How long metric averages are kept |
 | `persistence.enabled` | `true` | PVC for `/data`; otherwise an `emptyDir` |
 | `persistence.existingClaim` | `""` | Use this PVC instead of creating one |
 | `persistence.size` | `256Mi` | |
@@ -145,10 +149,16 @@ documents everything under `config`.
 
 ## Notes
 
-- **One replica, always**, with `strategy: Recreate`. Node connections, metric history, jobs
-  and consoles live in the server's memory.
-- `/data` holds nodes added in the UI, users and their roles, the session signing key and host
-  keys trusted on first use. Without persistence, a restart signs everybody out and forgets those nodes.
+- **One replica, always**, with `strategy: Recreate`. Node connections, live events, running
+  jobs and consoles live in the server's memory. The state itself is in the database, so with
+  postgres that's no longer the obstacle. See "Several virtdock instances" in docs/database.md.
+- With `database.driver: sqlite`, `/data` holds the database: users and their roles, nodes added
+  in the UI, the session signing key, virtdock's SSH key, and the metric history. Without
+  persistence, a restart signs everybody out and forgets all of that. With postgres, `/data` only
+  keeps host keys trusted on first use and plugins.
+- Upgrading from a chart version without a database: the state files in `/data` are imported on
+  first start. To move to postgres, run `virtdock migrate --from /data/virtdock.db --to <url>` once
+  (docs/database.md), then set `database`.
 - The pod restarts when the config or the chart-created SSH Secret changes. Secrets referenced
   by name are not watched; restart the Deployment after changing one.
 - The container runs as uid 65532 with a read-only root filesystem, no capabilities and the

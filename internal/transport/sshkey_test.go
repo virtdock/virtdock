@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 func TestEnsureOwnKey(t *testing.T) {
@@ -85,5 +88,37 @@ func TestTrustedHostKeysAreReadWithKnownHostsFiles(t *testing.T) {
 	pk, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(pubLine))
 	if err := cb("192.168.1.50:22", &net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 22}, pk); err != nil {
 		t.Fatalf("enrolled host not trusted: %v", err)
+	}
+}
+
+// Instances sharing a database end up with one key: the first one's file
+// goes into the database, a new instance (empty data dir) gets it written
+// out, and one with a different file is overruled (its file kept as .old).
+func TestSyncOwnKey(t *testing.T) {
+	ctx := context.Background()
+	db := storetest.New(t)
+	a, b, c := t.TempDir(), t.TempDir(), t.TempDir()
+	orig, err := EnsureOwnKey(a) // an existing install
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubA, err := SyncOwnKey(ctx, db, a)
+	if err != nil || pubA != orig {
+		t.Fatalf("existing key must be kept: %q vs %q (%v)", pubA, orig, err)
+	}
+	pubB, err := SyncOwnKey(ctx, db, b)
+	if err != nil || pubB != pubA {
+		t.Fatalf("new instance got another key: %v", err)
+	}
+	if fi, err := os.Stat(OwnKeyFile(b)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("key file not written: %v", err)
+	}
+	other, _ := EnsureOwnKey(c)
+	pubC, err := SyncOwnKey(ctx, db, c)
+	if err != nil || pubC != pubA || pubC == other {
+		t.Fatalf("the database's key must win: %v", err)
+	}
+	if _, err := os.Stat(OwnKeyFile(c) + ".old"); err != nil {
+		t.Fatal("the overruled key file must be kept")
 	}
 }

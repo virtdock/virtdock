@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ago, bytes, duration, pct, rate } from './format';
+import { ago, axisTime, bytes, clock, duration, pct, pointTime, rate } from './format';
 
 describe('bytes', () => {
 	it('uses binary units', () => {
@@ -45,5 +45,23 @@ describe('ago', () => {
 		expect(ago(before(30))).toBe('30s ago');
 		expect(ago(before(5 * 60))).toBe('5 min ago');
 		expect(ago(before(3 * 3600))).toBe('3 h ago');
+	});
+});
+
+describe('axisTime, pointTime', () => {
+	const t = Date.UTC(2026, 11, 18, 14, 30, 15);
+	const h = 3600000;
+	it('shows the time of day for spans up to a day and a half', () => {
+		expect(axisTime(t, 5 * 60000)).toBe(clock(t, true));
+		expect(axisTime(t, 24 * h)).toBe(clock(t));
+	});
+	it('shows the day for longer spans', () => {
+		const label = axisTime(t, 7 * 24 * h);
+		expect(label).not.toBe(clock(t));
+		expect(label).toMatch(/18/);
+	});
+	it('adds the day to tooltips once the span is longer than one', () => {
+		expect(pointTime(t, h)).toBe(clock(t, true));
+		expect(pointTime(t, 30 * 24 * h)).toMatch(/18/);
 	});
 });

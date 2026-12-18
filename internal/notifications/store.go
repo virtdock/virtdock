@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +18,7 @@ import (
 	"time"
 
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/store"
 )
 
 // Severities.
@@ -77,44 +76,55 @@ type Notification struct {
 	DismissedAt time.Time `json:"dismissedAt,omitzero"`
 }
 
-// Store is the list, saved in a JSON file on every change.
+// Store is the list. It's kept in memory and every change is written to
+// the database (one document per notification; journal cursors in their
+// own collection).
 type Store struct {
-	path string
-	bus  *events.Bus
-	now  func() time.Time
+	db  store.Store
+	bus *events.Bus
+	now func() time.Time
 
 	mu      sync.Mutex
 	items   map[string]*Notification
 	cursors map[string]string
 }
 
-type state struct {
-	Items   []*Notification   `json:"items"`
-	Cursors map[string]string `json:"cursors,omitempty"`
+type cursor struct {
+	Cursor string `json:"cursor"`
 }
 
-// New loads the list from path (if it exists). bus may be nil.
-func New(path string, bus *events.Bus, now func() time.Time) *Store {
+// New loads the list from st. bus may be nil; st too, for a list kept
+// only in memory.
+func New(st store.Store, bus *events.Bus, now func() time.Time) *Store {
 	if now == nil {
 		now = time.Now
 	}
-	s := &Store{path: path, bus: bus, now: now, items: map[string]*Notification{}, cursors: map[string]string{}}
-	b, err := os.ReadFile(path) // #nosec G304 -- fixed file in the configured data directory
+	s := &Store{db: st, bus: bus, now: now, items: map[string]*Notification{}, cursors: map[string]string{}}
+	if st == nil {
+		return s
+	}
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	items, err := store.ListJSON[*Notification](ctx, st, store.Notifications, func(id string, err error) {
+		slog.Warn("skipping a notification that doesn't decode", "id", id, "err", err)
+	})
 	if err != nil {
-		return s
+		slog.Warn("notifications unreadable, starting a new list", "err", err)
 	}
-	var st state
-	if err := json.Unmarshal(b, &st); err != nil {
-		slog.Warn("notifications unreadable, starting a new list", "file", path, "err", err)
-		return s
-	}
-	for _, n := range st.Items {
+	for _, n := range items {
 		if n != nil && n.ID != "" {
 			s.items[n.ID] = n
 		}
 	}
-	for k, v := range st.Cursors {
-		s.cursors[k] = v
+	docs, err := st.List(ctx, store.Cursors)
+	if err != nil {
+		slog.Warn("journal cursors unreadable, reading journals from now on", "err", err)
+	}
+	for _, d := range docs {
+		var c cursor
+		if json.Unmarshal(d.Data, &c) == nil {
+			s.cursors[d.ID] = c.Cursor
+		}
 	}
 	return s
 }
@@ -163,8 +173,7 @@ func (s *Store) Raise(in Input) Notification {
 	n.LastSeen = in.At
 	n.Count++
 	out := *n
-	s.pruneLocked()
-	s.saveLocked()
+	s.saveLocked(append(s.pruneLocked(), id)...)
 	s.mu.Unlock()
 	s.publish(out)
 	return out
@@ -181,7 +190,7 @@ func (s *Store) Update(id, message string) {
 	}
 	n.Message = message
 	out := *n
-	s.saveLocked()
+	s.saveLocked(id)
 	s.mu.Unlock()
 	s.publish(out)
 }
@@ -212,7 +221,7 @@ func (s *Store) Dismiss(id, by string) (Notification, error) {
 	}
 	n.State, n.DismissedBy, n.DismissedAt = Dismissed, by, s.now()
 	out := *n
-	s.saveLocked()
+	s.saveLocked(id)
 	s.mu.Unlock()
 	s.publish(out)
 	return out, nil
@@ -229,9 +238,11 @@ func (s *Store) DismissAll(by string) int {
 			changed = append(changed, *n)
 		}
 	}
-	if len(changed) > 0 {
-		s.saveLocked()
+	ids := make([]string, len(changed))
+	for i, n := range changed {
+		ids[i] = n.ID
 	}
+	s.saveLocked(ids...)
 	s.mu.Unlock()
 	for _, n := range changed {
 		s.publish(n)
@@ -244,9 +255,7 @@ func (s *Store) DismissAll(by string) int {
 func (s *Store) List() []Notification {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.pruneLocked() {
-		s.saveLocked()
-	}
+	s.saveLocked(s.pruneLocked()...)
 	out := make([]Notification, 0, len(s.items))
 	for _, n := range s.items {
 		out = append(out, *n)
@@ -271,29 +280,36 @@ func (s *Store) Cursor(node string) string {
 }
 
 // SetCursor saves the journal position read up to on a node.
-func (s *Store) SetCursor(node, cursor string) {
+func (s *Store) SetCursor(node, c string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cursors[node] == cursor {
+	if s.cursors[node] == c {
 		return
 	}
-	s.cursors[node] = cursor
-	s.saveLocked()
+	s.cursors[node] = c
+	if s.db == nil {
+		return
+	}
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	if err := store.PutJSON(ctx, s.db, store.Cursors, node, cursor{Cursor: c}); err != nil {
+		slog.Warn("saving the journal cursor failed", "node", node, "err", err)
+	}
 }
 
 // pruneLocked drops dismissed notifications older than a week, and the
-// oldest dismissed ones beyond the cap.
-func (s *Store) pruneLocked() bool {
+// oldest dismissed ones beyond the cap. It returns the IDs it dropped.
+func (s *Store) pruneLocked() []string {
 	now := s.now()
-	changed := false
+	var gone []string
 	for id, n := range s.items {
 		if n.State == Dismissed && now.Sub(n.DismissedAt) > keepDismissed {
 			delete(s.items, id)
-			changed = true
+			gone = append(gone, id)
 		}
 	}
 	if len(s.items) <= maxItems {
-		return changed
+		return gone
 	}
 	var old []*Notification
 	for _, n := range s.items {
@@ -307,28 +323,35 @@ func (s *Store) pruneLocked() bool {
 			break
 		}
 		delete(s.items, n.ID)
+		gone = append(gone, n.ID)
 	}
-	return true
+	return gone
 }
 
-func (s *Store) saveLocked() {
-	if s.path == "" {
+// saveLocked writes the notifications with these IDs to the database, or
+// deletes them there if they're gone. Errors are logged: the list in
+// memory stays right, and the next change of a notification saves it.
+func (s *Store) saveLocked(ids ...string) {
+	if s.db == nil || len(ids) == 0 {
 		return
 	}
-	st := state{Cursors: s.cursors}
-	for _, n := range s.items {
-		st.Items = append(st.Items, n)
-	}
-	b, err := json.MarshalIndent(st, "", " ")
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(s.path), 0o700)
-	}
-	if err == nil {
-		tmp := s.path + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			err = os.Rename(tmp, s.path)
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	err := s.db.Tx(ctx, store.Notifications, func(tx store.Docs) error {
+		for _, id := range ids {
+			n, ok := s.items[id]
+			var err error
+			if ok {
+				err = store.PutJSON(ctx, tx, store.Notifications, id, n)
+			} else {
+				err = tx.Delete(ctx, store.Notifications, id)
+			}
+			if err != nil {
+				return err
+			}
 		}
-	}
+		return nil
+	})
 	if err != nil {
 		slog.Warn("saving notifications failed", "err", err)
 	}

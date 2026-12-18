@@ -3,13 +3,14 @@ package node
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/store"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 func TestUpdateNode(t *testing.T) {
@@ -18,7 +19,7 @@ func TestUpdateNode(t *testing.T) {
 	cfg.Nodes = []config.NodeConfig{{ID: "fixed", Name: "fixed", URI: "mock://fixed"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	m := NewManager(cfg, events.New(100))
+	m := NewManager(cfg, events.New(100), storetest.New(t))
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -40,9 +41,8 @@ func TestUpdateNode(t *testing.T) {
 	if same, _ := m.Get("virt2"); same != n || n.autostartRetryOn() {
 		t.Error("a rename replaced the node, or the autostart setting didn't change")
 	}
-	b, _ := os.ReadFile(m.storePath())
-	if !strings.Contains(string(b), `"name": "Rack 2"`) {
-		t.Errorf("not saved: %s", b)
+	if saved, err := store.GetJSON[config.NodeConfig](ctx, m.db, store.Nodes, "virt2"); err != nil || saved.Name != "Rack 2" {
+		t.Errorf("not saved: %+v %v", saved, err)
 	}
 
 	if _, err := m.Update("virt2", config.NodeConfig{Name: "FIXED", URI: "mock://virt2"}); err == nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/hv"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 // The cluster from the field: an Ivy Bridge and a Comet Lake.
@@ -123,7 +124,8 @@ func TestPlacementRules(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	m := NewManager(cfg, events.New(10))
+	db := storetest.New(t)
+	m := NewManager(cfg, events.New(10), db)
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +182,7 @@ func TestPlacementRules(t *testing.T) {
 	}
 
 	// Rules survive a restart.
-	m2 := NewManager(cfg, events.New(10))
+	m2 := NewManager(cfg, events.New(10), db)
 	m2.loadPlacement()
 	if got := m2.PlacementRules(); len(got) != 1 || got[0].ID != r.ID || !got[0].Strict {
 		t.Errorf("after restart: %+v", got)

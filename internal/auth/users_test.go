@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/virtdock/virtdock/internal/config"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 func newTestService(t *testing.T, mutate func(*config.Config)) *Service {
@@ -20,7 +21,7 @@ func newTestService(t *testing.T, mutate func(*config.Config)) *Service {
 	if mutate != nil {
 		mutate(cfg)
 	}
-	s, err := New(cfg)
+	s, err := New(cfg, storetest.New(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +54,8 @@ func TestRoles(t *testing.T) {
 }
 
 func TestStoreLifecycle(t *testing.T) {
-	st, err := openStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := t.TempDir() + "/virtdock.db"
+	st := openStore(storetest.Open(t, path))
 	u, _, err := st.signIn(User{ID: "gh:1", Login: "alice"}, false, RolePending)
 	if err != nil || u.Role != RolePending {
 		t.Fatalf("new user: %+v %v", u, err)
@@ -83,18 +82,15 @@ func TestStoreLifecycle(t *testing.T) {
 	if u, _, _ := st.signIn(User{ID: "gh:2", Login: "bob", Name: "Bob"}, false, RolePending); u.Role != RoleOperator || u.Name != "Bob" {
 		t.Fatalf("re-sign-in: %+v", u)
 	}
-	// Reopening reads the file back.
-	st2, err := openStore(st.path[:strings.LastIndex(st.path, "/")])
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Reopening reads the database back.
+	st2 := openStore(storetest.Open(t, path))
 	if u, _, ok := st2.get("gh:2"); !ok || u.Role != RoleOperator {
 		t.Fatalf("persisted: %+v %v", u, ok)
 	}
 }
 
 func TestConfigAdmin(t *testing.T) {
-	st, _ := openStore(t.TempDir())
+	st := openStore(storetest.New(t))
 	u, _, _ := st.signIn(User{ID: "x:1", Login: "carol"}, true, RolePending)
 	if u.Role != RoleAdmin || !u.ConfigAdmin {
 		t.Fatalf("config admin: %+v", u)
@@ -124,7 +120,7 @@ func TestRemovedUserOldCookie(t *testing.T) {
 }
 
 func TestReconcile(t *testing.T) {
-	st, _ := openStore(t.TempDir())
+	st := openStore(storetest.New(t))
 	_, _, _ = st.signIn(User{ID: "local:carol", Login: "carol", Provider: "local"}, true, RolePending)
 	_, _, _ = st.signIn(User{ID: "local:root", Login: "root", Provider: "local"}, true, RolePending)
 	rules := adminRules{users: []string{"root"}, def: RoleViewer}
@@ -246,5 +242,38 @@ func TestClaim(t *testing.T) {
 	}
 	if code := claim("letmein"); code != http.StatusConflict {
 		t.Fatalf("second claim: %d", code)
+	}
+}
+
+// Two virtdock instances sharing a database (replicas) accept each other's
+// session cookies, and signing a user out on one applies on the other.
+func TestSharedDatabase(t *testing.T) {
+	st := storetest.New(t)
+	newService := func() *Service {
+		cfg := config.Default()
+		cfg.DataDir = t.TempDir()
+		cfg.Auth.Local.Mode = "disabled"
+		s, err := New(cfg, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a, b := newService(), newService()
+	u := User{ID: "gh:7", Login: "erin", Provider: "gh"}
+	c := signInCookie(t, a, u, adminRules{def: RoleViewer})
+	req := func() *http.Request {
+		r := httptest.NewRequest("GET", "/api/auth/me", nil)
+		r.AddCookie(c)
+		return r
+	}
+	if b.userFromRequest(req()) == nil {
+		t.Fatal("the other instance refuses a valid cookie: different session keys?")
+	}
+	if err := a.users.revoke(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b.userFromRequest(req()) != nil {
+		t.Fatal("signed out on one instance, still signed in on the other")
 	}
 }

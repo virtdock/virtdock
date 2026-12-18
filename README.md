@@ -138,6 +138,9 @@ auth:
   **images** (how uploads and downloads work): [docs/nodes.md](docs/nodes.md).
 - **Migration** (keys between nodes, CPU and QEMU compatibility, shared storage over NFS):
   [docs/migration.md](docs/migration.md).
+- **Database**: SQLite in the data directory by default, nothing to set up; Postgres for a
+  shared database. State files from an older virtdock are imported on first start, and
+  `virtdock migrate` copies one database to another: [docs/database.md](docs/database.md).
 
 ## Who can do what
 

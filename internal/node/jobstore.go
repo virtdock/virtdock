@@ -1,34 +1,34 @@
 package node
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
-	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/virtdock/virtdock/internal/hv"
+	"github.com/virtdock/virtdock/internal/store"
 )
 
-// Finished jobs are kept in <dataDir>/jobs.json, so the task history
-// survives a restart.
-func (m *Manager) jobsPath() string { return filepath.Join(m.cfg.DataDir, "jobs.json") }
+// Finished jobs are kept in the database (collection jobs), so the task
+// history survives a restart. Running jobs are not: they belong to the
+// virtdock instance that runs them.
 
-// loadJobs reads the task history. Jobs still running when virtdock stopped
-// are marked as interrupted.
+// loadJobs reads the task history. Jobs recorded as running (by an older
+// virtdock) are marked as interrupted.
 func (m *Manager) loadJobs() {
-	b, err := os.ReadFile(m.jobsPath())
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	jobs, err := store.ListJSON[*Job](ctx, m.db, store.Jobs, func(id string, err error) {
+		slog.Warn("skipping a task that doesn't decode", "job", id, "err", err)
+	})
 	if err != nil {
+		slog.Warn("task history unreadable, starting a new one", "err", err)
 		return
 	}
-	var jobs []*Job
-	if err := json.Unmarshal(b, &jobs); err != nil {
-		slog.Warn("task history unreadable, starting a new one", "file", m.jobsPath(), "err", err)
-		return
-	}
+	sort.SliceStable(jobs, func(i, k int) bool { return jobs[i].Started.Before(jobs[k].Started) })
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
 	for _, j := range jobs {
@@ -48,31 +48,28 @@ func (m *Manager) loadJobs() {
 	m.jobs = append(jobs, m.jobs...)
 }
 
-// saveJobs writes the finished jobs; errors are only logged, the history
-// is a convenience.
-func (m *Manager) saveJobs() {
-	m.jobsSave.Lock()
-	defer m.jobsSave.Unlock()
-	m.jobsMu.Lock()
-	var done []Job
-	for _, j := range m.jobs {
-		if j.Status != "running" {
-			done = append(done, *j)
+// saveJob records a finished job and drops the oldest ones beyond
+// maxJobs; errors are only logged, the history is a convenience.
+func (m *Manager) saveJob(j Job) {
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	err := m.db.Tx(ctx, store.Jobs, func(tx store.Docs) error {
+		if err := store.PutJSON(ctx, tx, store.Jobs, j.ID, j); err != nil {
+			return err
 		}
-	}
-	m.jobsMu.Unlock()
-	b, err := json.MarshalIndent(done, "", " ")
-	if err == nil {
-		err = os.MkdirAll(m.cfg.DataDir, 0o700)
-	}
-	if err == nil {
-		tmp := m.jobsPath() + ".tmp"
-		if err = os.WriteFile(tmp, b, 0o600); err == nil {
-			err = os.Rename(tmp, m.jobsPath())
+		docs, err := tx.List(ctx, store.Jobs)
+		if err != nil {
+			return err
 		}
-	}
+		for i := 0; i < len(docs)-maxJobs; i++ {
+			if err := tx.Delete(ctx, store.Jobs, docs[i].ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		slog.Warn("saving the task history failed", "err", err)
+		slog.Warn("saving the task history failed", "job", j.ID, "err", err)
 	}
 }
 

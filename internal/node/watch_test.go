@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/notifications"
+	"github.com/virtdock/virtdock/internal/store"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 	"github.com/virtdock/virtdock/internal/transport"
 )
 
@@ -31,7 +32,7 @@ func journalJSON(at time.Time, cursor, msg string) string {
 // watchedNode is a node reached over SSH whose journal is out().
 func watchedNode(t *testing.T, out func(cmd string) ([]byte, error)) (*Node, *notifications.Store) {
 	t.Helper()
-	s := notifications.New("", nil, time.Now)
+	s := notifications.New(nil, nil, time.Now)
 	h := &hooks{notes: s}
 	n := &Node{cfg: config.NodeConfig{ID: "virt2", Name: "virt2"}, t: execFake{exec: out}, bus: events.New(10), hooks: h}
 	return n, s
@@ -177,9 +178,9 @@ func TestCrashRaises(t *testing.T) {
 }
 
 func TestFailedJobRaises(t *testing.T) {
-	m := NewManager(&config.Config{DataDir: t.TempDir()}, events.New(10))
+	m := NewManager(&config.Config{DataDir: t.TempDir()}, events.New(10), storetest.New(t))
 	m.ctx = context.Background()
-	s := notifications.New("", nil, time.Now)
+	s := notifications.New(nil, nil, time.Now)
 	m.SetNotifications(s)
 	done := make(chan struct{})
 	j := m.startJob("test", "Copy disk", JobUser{}, "virt2", nil, func(context.Context, *JobCtl) error {
@@ -189,8 +190,8 @@ func TestFailedJobRaises(t *testing.T) {
 	<-done
 	waitFor(t, "notification", 2*time.Second, func() bool { return len(s.List()) == 1 })
 	// The job saves the task history after raising the notification; wait
-	// for it, or removing the temp dir races with the write.
-	waitFor(t, "history saved", 2*time.Second, func() bool { _, err := os.Stat(m.jobsPath()); return err == nil })
+	// for it, or closing the database races with the write.
+	waitFor(t, "history saved", 2*time.Second, func() bool { _, err := m.db.Get(context.Background(), store.Jobs, j.ID); return err == nil })
 	l := s.List()
 	if l[0].Kind != "task-failed" || l[0].Title != `Task "Copy disk" failed` || l[0].Message != "boom" || l[0].Subject.Name != j.ID {
 		t.Fatalf("%+v", l[0])

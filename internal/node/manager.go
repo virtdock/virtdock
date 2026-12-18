@@ -2,13 +2,10 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -17,21 +14,26 @@ import (
 
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
+	"github.com/virtdock/virtdock/internal/history"
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/notifications"
+	"github.com/virtdock/virtdock/internal/store"
 	"github.com/virtdock/virtdock/internal/transport"
 )
 
 var ErrNotFound = errors.New("not found")
 
 // Manager owns all nodes. Nodes come from the config file (read only) or are
-// added at runtime through the API and persisted in <dataDir>/nodes.json.
+// added at runtime through the API and kept in the database.
 type Manager struct {
 	cfg *config.Config
 	bus *events.Bus
+	db  store.Store
 	ctx context.Context
-	// configFile, when set, is the node store instead of nodes.json.
+	// configFile, when set, is the node store instead of the database.
 	configFile string
+	// history keeps metric averages in the database (nil: off).
+	history *history.Recorder
 
 	mu    sync.RWMutex
 	nodes map[string]*Node
@@ -40,8 +42,6 @@ type Manager struct {
 	jobsMu sync.Mutex
 	jobs   []*Job
 	jobSeq int
-	// jobsSave serialises writing the task history.
-	jobsSave sync.Mutex
 
 	placeMu   sync.Mutex
 	placement []PlacementRule
@@ -49,8 +49,10 @@ type Manager struct {
 	hooks *hooks
 }
 
-func NewManager(cfg *config.Config, bus *events.Bus) *Manager {
-	m := &Manager{cfg: cfg, bus: bus, nodes: map[string]*Node{}}
+// NewManager creates the manager. st keeps the nodes added in the UI, the
+// task history and placement rules.
+func NewManager(cfg *config.Config, bus *events.Bus, st store.Store) *Manager {
+	m := &Manager{cfg: cfg, bus: bus, db: st, nodes: map[string]*Node{}}
 	m.hooks = &hooks{autostart: cfg.AutostartRetry == nil || *cfg.AutostartRetry, elsewhere: m.runningElsewhere}
 	return m
 }
@@ -73,12 +75,14 @@ func (m *Manager) runningElsewhere(node, uuid string) string {
 	return ""
 }
 
-func (m *Manager) storePath() string { return filepath.Join(m.cfg.DataDir, "nodes.json") }
+// SetHistory makes the nodes record metric averages in r. Call before
+// Start.
+func (m *Manager) SetHistory(r *history.Recorder) { m.history = r }
 
 // UseConfigFile makes the config file at path the node store: nodes added
 // or removed in the UI are written to its nodes: list (see
-// config.SaveNodes), nodes from it can be removed in the UI, and
-// <dataDir>/nodes.json is not used. Call before Start. Meant for
+// config.SaveNodes), nodes from it can be removed in the UI, and the
+// database is not used for nodes. Call before Start. Meant for
 // development (`make dev`); by default the config file is read-only.
 func (m *Manager) UseConfigFile(path string) { m.configFile = path }
 
@@ -99,11 +103,13 @@ func (m *Manager) Start(ctx context.Context) error {
 	if m.configFile != "" {
 		return nil
 	}
-	var stored []config.NodeConfig
-	if b, err := os.ReadFile(m.storePath()); err == nil {
-		if err := json.Unmarshal(b, &stored); err != nil {
-			return fmt.Errorf("%s: %w", m.storePath(), err)
-		}
+	sctx, cancel := store.Ctx()
+	defer cancel()
+	stored, err := store.ListJSON[config.NodeConfig](sctx, m.db, store.Nodes, func(id string, err error) {
+		m.bus.Log("error", id, "virtdock", "skipping stored node: "+err.Error())
+	})
+	if err != nil {
+		return fmt.Errorf("reading nodes from the database: %w", err)
 	}
 	for _, nc := range stored {
 		if err := m.add(nc, "user"); err != nil {
@@ -117,7 +123,7 @@ func (m *Manager) Start(ctx context.Context) error {
 func (m *Manager) add(nc config.NodeConfig, source string) error {
 	n, err := newNode(nc, source, m.cfg, m.bus)
 	if n != nil {
-		n.hooks = m.hooks
+		n.hooks, n.rec = m.hooks, m.history
 	}
 	if err != nil {
 		return err
@@ -176,7 +182,7 @@ func (m *Manager) Add(nc config.NodeConfig) (Summary, error) {
 	if err := m.add(nc, "user"); err != nil {
 		return Summary{}, err
 	}
-	if err := m.persist(); err != nil {
+	if err := m.persist(nc.ID); err != nil {
 		return Summary{}, err
 	}
 	m.bus.Log("info", nc.ID, "virtdock", "Node "+nc.Name+" added")
@@ -207,7 +213,7 @@ func (m *Manager) Remove(id string) error {
 	n.t.Close()
 	m.bus.Log("info", id, "virtdock", "Node "+n.Name()+" removed")
 	m.bus.Publish("node.removed", map[string]string{"id": id})
-	return m.persist()
+	return m.persist(id)
 }
 
 // ErrBusy: the node is in a running job, such as a migration.
@@ -257,7 +263,7 @@ func (m *Manager) Update(id string, u config.NodeConfig) (Summary, error) {
 	} else if err := m.reconnect(n, next); err != nil {
 		return Summary{}, err
 	}
-	if err := m.persist(); err != nil {
+	if err := m.persist(id); err != nil {
 		return Summary{}, err
 	}
 	msg := "Node " + next.Name + " changed"
@@ -301,7 +307,7 @@ func (m *Manager) reconnect(old *Node, nc config.NodeConfig) error {
 	if err != nil {
 		return err
 	}
-	n.hooks = m.hooks
+	n.hooks, n.rec = m.hooks, m.history
 	old.mu.RLock()
 	n.history = slices.Clone(old.history)
 	n.vmHist = maps.Clone(old.vmHist)
@@ -322,27 +328,33 @@ func (m *Manager) reconnect(old *Node, nc config.NodeConfig) error {
 	return nil
 }
 
-func (m *Manager) persist() error {
+// persist saves the node with this ID, or deletes it from the store if
+// it's gone. With UseConfigFile the config file's node list is rewritten
+// instead.
+func (m *Manager) persist(id string) error {
 	m.mu.RLock()
+	n, ok := m.nodes[id]
 	var user []config.NodeConfig
-	for _, id := range m.order {
-		if n := m.nodes[id]; n.source == "user" {
-			user = append(user, n.Config())
+	if m.configFile != "" {
+		for _, id := range m.order {
+			if n := m.nodes[id]; n.source == "user" {
+				user = append(user, n.Config())
+			}
 		}
 	}
 	m.mu.RUnlock()
 	if m.configFile != "" {
 		return config.SaveNodes(m.configFile, user)
 	}
-	if err := os.MkdirAll(m.cfg.DataDir, 0o700); err != nil {
-		return err
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	if !ok {
+		return m.db.Delete(ctx, store.Nodes, id)
 	}
-	b, _ := json.MarshalIndent(user, "", "  ")
-	tmp := m.storePath() + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
+	if n.source != "user" {
+		return nil
 	}
-	return os.Rename(tmp, m.storePath())
+	return store.PutJSON(ctx, m.db, store.Nodes, id, n.Config())
 }
 
 // Job tracks a long running operation such as a migration.
@@ -510,7 +522,7 @@ func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, meta
 		snap := *j
 		m.jobsMu.Unlock()
 		m.bus.Publish("job", snap)
-		m.saveJobs()
+		m.saveJob(snap)
 	}()
 	return snap
 }

@@ -42,8 +42,10 @@ To prepare a new host step by step (OS, libvirt, user, SSH key), see
   records in `<dataDir>/known_hosts`.
 - Auth uses ssh-agent, `~/.ssh/id_*`, `ssh.identityFiles`, and virtdock's own key,
   `<dataDir>/ssh/id_ed25519`, which it creates at its first start (its public key is under
-  **Nodes → Add node**). Keep `<dataDir>` when you move or reinstall virtdock, or hosts set up
-  with that key no longer let it in. Passphrase-protected keys must be loaded in the agent.
+  **Nodes → Add node**). The key is also stored in the [database](database.md), which wins
+  if the two differ, so every virtdock sharing a database uses the same key. Keep the
+  database (or `<dataDir>`) when you move or reinstall virtdock, or hosts set up with that key
+  no longer let it in. Passphrase-protected keys must be loaded in the agent.
 - `ProxyJump` from `~/.ssh/config` is supported.
 - Host restart / shutdown runs `systemctl reboot|poweroff`: as root, or via passwordless `sudo`
   (`youruser ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff`).

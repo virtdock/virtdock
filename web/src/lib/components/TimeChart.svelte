@@ -9,7 +9,7 @@
 </script>
 
 <script lang="ts">
-	import { clock } from '../format';
+	import { axisTime, pointTime } from '../format';
 
 	let {
 		series,
@@ -63,22 +63,36 @@
 		return Array.from({ length: n }, (_, i) => tMin + ((tMax - tMin) * (i + 0.5)) / n);
 	});
 
-	/** Break lines where samples are missing (node offline). */
-	function path(points: { t: number; v: number }[]) {
-		if (!points.length) return '';
+	/** Splits points where samples are missing (node offline). A gap is
+	 * three times the spacing of the stretch being drawn, so minute
+	 * averages from the history followed by live samples every few
+	 * seconds both draw as lines. */
+	function segments(points: { t: number; v: number }[]) {
 		const dts = points.slice(1).map((p, i) => p.t - points[i].t).sort((a, b) => a - b);
-		const gap = (dts[Math.floor(dts.length / 2)] ?? 5000) * 3;
-		let d = '';
+		const median = dts[Math.floor(dts.length / 2)] ?? 5000;
+		const out: { t: number; v: number }[][] = [];
+		let step = median;
 		points.forEach((p, i) => {
-			const move = i === 0 || p.t - points[i - 1].t > gap;
-			d += `${move ? 'M' : 'L'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`;
+			const dt = i === 0 ? 0 : p.t - points[i - 1].t;
+			const gap = i === 0 || dt > 3 * Math.max(median, step);
+			step = gap ? median : dt;
+			if (gap) out.push([p]);
+			else out[out.length - 1].push(p);
 		});
-		return d;
+		return out;
 	}
+	const line = (seg: { t: number; v: number }[]) =>
+		seg.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+	function path(points: { t: number; v: number }[]) {
+		return segments(points).map(line).join('');
+	}
+	/** The area under each unbroken stretch, not across the gaps. */
 	function areaPath(points: { t: number; v: number }[]) {
-		if (points.length < 2) return '';
 		const base = y(0).toFixed(1);
-		return `${path(points)}L${x(points[points.length - 1].t).toFixed(1)},${base}L${x(points[0].t).toFixed(1)},${base}Z`;
+		return segments(points)
+			.filter((seg) => seg.length > 1)
+			.map((seg) => `${line(seg)}L${x(seg[seg.length - 1].t).toFixed(1)},${base}L${x(seg[0].t).toFixed(1)},${base}Z`)
+			.join('');
 	}
 
 	// ---- hover / touch scrubbing ----
@@ -113,7 +127,8 @@
 		if (hoverT === null) return null;
 		const rows = series
 			.map((s) => ({ s, p: nearest(s.points, hoverT!) }))
-			.filter((r) => r.p && Math.abs(r.p.t - hoverT!) < 30000)
+			// Within one sample step: 30s live, a bucket's width for history.
+			.filter((r) => r.p && Math.abs(r.p.t - hoverT!) < Math.max(30000, (tMax - tMin) / 100))
 			.sort((a, b) => b.p!.v - a.p!.v);
 		return { t: hoverT, rows };
 	});
@@ -168,7 +183,7 @@
 					<text class="tick" x={pad.l - 6} y={y(v)} text-anchor="end" dominant-baseline="middle">{format(v)}</text>
 				{/each}
 				{#each xTicks as t (t)}
-					<text class="tick" x={x(t)} y={height - 6} text-anchor="middle">{clock(t, tMax - tMin < 10 * 60000)}</text>
+					<text class="tick" x={x(t)} y={height - 6} text-anchor="middle">{axisTime(t, tMax - tMin)}</text>
 				{/each}
 
 				{#each series as s (s.id)}
@@ -189,7 +204,7 @@
 			{#if hover && hover.rows.length}
 				{@const left = x(hover.t)}
 				<div class="tooltip" class:flip={left > width * 0.6} style="left:{left}px">
-					<div class="tt-time">{clock(hover.t, true)}</div>
+					<div class="tt-time">{pointTime(hover.t, tMax - tMin)}</div>
 					{#each hover.rows as r (r.s.id)}
 						<div class="tt-row">
 							<span class="swatch" style="background: var(--series-{r.s.slot})"></span>
@@ -213,10 +228,10 @@
 		<tbody>
 			{#each tableRows as t (t)}
 				<tr>
-					<th scope="row">{clock(t, true)}</th>
+					<th scope="row">{pointTime(t, tMax - tMin)}</th>
 					{#each series as s (s.id)}
 						{@const p = nearest(s.points, t)}
-						<td>{p && Math.abs(p.t - t) < 30000 ? format(p.v) : '–'}</td>
+						<td>{p && Math.abs(p.t - t) < Math.max(30000, (tMax - tMin) / 100) ? format(p.v) : '–'}</td>
 					{/each}
 				</tr>
 			{/each}

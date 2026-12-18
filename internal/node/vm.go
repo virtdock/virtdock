@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/virtdock/virtdock/internal/history"
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/transport"
 )
@@ -138,6 +139,7 @@ func (n *Node) pollVMStats(ctx context.Context, drv hv.Driver, doms []hv.Domain)
 			h = h[len(h)-n.histN:]
 		}
 		n.vmHist[st.UUID] = h
+		n.rec.Add(history.VMSeries(st.UUID), now, vmValues(p))
 	}
 	for id := range n.vmPrev {
 		if !seen[id] {

@@ -2,7 +2,7 @@
 //
 // Users sign in with an OAuth2/OIDC provider or, in a PAM build, with an
 // account on the virtdock host. Everyone who signs in is recorded in
-// <dataDir>/users.json with a role (pending, viewer, operator, admin). New
+// the database (collection users) with a role (pending, viewer, operator, admin). New
 // users wait as pending until an admin approves them, unless the config makes
 // them admins or gives them another default role. While there is no admin at
 // all, a setup token from the server log lets the first user claim the role.
@@ -34,13 +34,13 @@ import (
 	"net/url"
 	"os"
 	"os/user"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/virtdock/virtdock/internal/config"
+	db "github.com/virtdock/virtdock/internal/store"
 )
 
 const (
@@ -118,7 +118,10 @@ type Service struct {
 	hostOK        func(host string) bool
 }
 
-func New(cfg *config.Config) (*Service, error) {
+// New sets up authentication. st keeps the users and, unless the config
+// sets one, the key that signs session cookies (so every virtdock sharing
+// the database accepts the same cookies).
+func New(cfg *config.Config, st db.Store) (*Service, error) {
 	s := &Service{
 		cfg:       cfg,
 		providers: map[string]*provider{},
@@ -133,7 +136,7 @@ func New(cfg *config.Config) (*Service, error) {
 		},
 	}
 	var err error
-	if s.secret, err = loadSecret(cfg); err != nil {
+	if s.secret, err = loadSecret(cfg, st); err != nil {
 		return nil, err
 	}
 	switch m := cfg.Auth.Local.Mode; m {
@@ -180,9 +183,7 @@ func New(cfg *config.Config) (*Service, error) {
 		s.hostOK = knownHost(cfg)
 		return s, nil
 	}
-	if s.users, err = openStore(cfg.DataDir); err != nil {
-		return nil, err
-	}
+	s.users = openStore(st)
 	if err := s.users.reconcile(s.rulesFor); err != nil {
 		return nil, err
 	}
@@ -265,24 +266,37 @@ func (s *Service) token() string {
 // LocalMode returns the effective local auth mode.
 func (s *Service) LocalMode() string { return s.localMode }
 
-func loadSecret(cfg *config.Config) ([]byte, error) {
+// loadSecret returns the session signing key: the config's, else the one
+// in the database, which is created on first start. Several instances
+// starting at once agree on one (the transaction).
+func loadSecret(cfg *config.Config, st db.Store) ([]byte, error) {
 	if cfg.Auth.SessionSecret != "" {
 		return []byte(cfg.Auth.SessionSecret), nil
 	}
-	path := filepath.Join(cfg.DataDir, "session.key")
-	// #nosec G304 -- fixed name inside the data directory
-	if b, err := os.ReadFile(path); err == nil && len(b) >= 32 {
-		return hex.DecodeString(strings.TrimSpace(string(b)))
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	type secret struct {
+		Key string `json:"key"`
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(path, []byte(hex.EncodeToString(key)), 0o600); err != nil {
-		return nil, err
+	var key []byte
+	err := st.Tx(ctx, db.Secrets, func(tx db.Docs) error {
+		sec, err := db.GetJSON[secret](ctx, tx, db.Secrets, db.SecretSession)
+		if err == nil {
+			if key, err = hex.DecodeString(strings.TrimSpace(sec.Key)); err == nil && len(key) >= 32 {
+				return nil
+			}
+			slog.Warn("the stored session key is invalid; making a new one (everyone must sign in again)")
+		} else if !errors.Is(err, db.ErrNotFound) {
+			return err
+		}
+		key = make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return err
+		}
+		return db.PutJSON(ctx, tx, db.Secrets, db.SecretSession, secret{Key: hex.EncodeToString(key)})
+	})
+	if err != nil {
+		return nil, fmt.Errorf("session key: %w", err)
 	}
 	return key, nil
 }

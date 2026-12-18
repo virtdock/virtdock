@@ -2,8 +2,7 @@ package node
 
 import (
 	"context"
-	"encoding/json"
-	"os"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +11,8 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/hv"
+	"github.com/virtdock/virtdock/internal/store"
+	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
 func TestDescribeMigration(t *testing.T) {
@@ -29,14 +30,12 @@ func TestDescribeMigration(t *testing.T) {
 	}
 }
 
-// waitSaved waits until the task history on disk has the job, so the test's
-// temp dir is not removed while the manager still writes to it.
+// waitSaved waits until the task history in the database has the job.
 func waitSaved(t *testing.T, m *Manager, id string) {
 	t.Helper()
 	waitFor(t, "job "+id+" to be saved", 5*time.Second, func() bool {
-		b, err := os.ReadFile(m.jobsPath())
-		_, tmp := os.Stat(m.jobsPath() + ".tmp")
-		return err == nil && strings.Contains(string(b), `"`+id+`"`) && os.IsNotExist(tmp)
+		_, err := m.db.Get(context.Background(), store.Jobs, id)
+		return err == nil
 	})
 }
 
@@ -45,24 +44,21 @@ func TestJobHistoryPersists(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	m := NewManager(cfg, events.New(10))
+	db := storetest.New(t)
+	m := NewManager(cfg, events.New(10), db)
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	j := m.RunJob("test", "Quick job", JobUser{Name: "alice"}, "", func(context.Context, *JobCtl) error { return nil })
 	waitSaved(t, m, j.ID)
 
-	// A job that was running when virtdock stopped.
-	b, _ := os.ReadFile(m.jobsPath())
-	var saved []Job
-	_ = json.Unmarshal(b, &saved)
-	saved = append(saved, Job{ID: "job-7", Kind: "migrate", Title: "Migrate x", Status: "running", Started: time.Now()})
-	b, _ = json.Marshal(saved)
-	if err := os.WriteFile(m.jobsPath(), b, 0o600); err != nil {
+	// A job recorded as running (an older virtdock saved those).
+	running := Job{ID: "job-7", Kind: "migrate", Title: "Migrate x", Status: "running", Started: time.Now()}
+	if err := store.PutJSON(ctx, db, store.Jobs, running.ID, running); err != nil {
 		t.Fatal(err)
 	}
 
-	m2 := NewManager(cfg, events.New(10))
+	m2 := NewManager(cfg, events.New(10), db)
 	if err := m2.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +76,22 @@ func TestJobHistoryPersists(t *testing.T) {
 	waitSaved(t, m2, next.ID)
 }
 
+func TestJobHistoryKeepsTheNewest(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	m := NewManager(cfg, events.New(10), storetest.New(t))
+	for i := range maxJobs + 5 {
+		m.saveJob(Job{ID: fmt.Sprintf("job-%d", i+1), Status: "done"})
+	}
+	docs, err := m.db.List(context.Background(), store.Jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != maxJobs || docs[0].ID != "job-6" {
+		t.Fatalf("kept %d jobs, oldest %s", len(docs), docs[0].ID)
+	}
+}
+
 func TestMigrationReportsProgress(t *testing.T) {
 	if testing.Short() {
 		t.Skip("the mock migration takes a few seconds")
@@ -94,7 +106,7 @@ func TestMigrationReportsProgress(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bus := events.New(100)
-	m := NewManager(cfg, bus)
+	m := NewManager(cfg, bus, storetest.New(t))
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

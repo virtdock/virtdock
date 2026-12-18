@@ -118,3 +118,7 @@ affinity:
           matchExpressions:
             - key: node-role.example.com/tools
               operator: Exists
+
+database:
+  driver: postgres
+  url: postgres://virtdock:placeholder@pg-rw.db.svc:5432/virtdock?sslmode=require
