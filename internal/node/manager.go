@@ -2,16 +2,22 @@ package node
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/virtdock/virtdock/internal/cluster"
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/history"
@@ -34,6 +40,9 @@ type Manager struct {
 	configFile string
 	// history keeps metric averages in the database (nil: off).
 	history *history.Recorder
+	// hostKeys is where SSH host keys trusted on first use go (nil: the
+	// known_hosts file only).
+	hostKeys *transport.HostKeys
 
 	mu    sync.RWMutex
 	nodes map[string]*Node
@@ -41,7 +50,19 @@ type Manager struct {
 
 	jobsMu sync.Mutex
 	jobs   []*Job
-	jobSeq int
+	// jobCtx is the parent of running jobs. It isn't Start's ctx, so an
+	// instance that is shutting down can let its jobs finish (Drain).
+	jobCtx    context.Context
+	jobCancel context.CancelFunc
+	jobsWG    sync.WaitGroup
+	draining  atomic.Bool
+
+	// cl is the cluster of virtdock instances this one belongs to (one
+	// of its own unless SetCluster); shard says which nodes it polls.
+	cl         *cluster.Cluster
+	ownCluster bool
+	shard      *cluster.Shard
+	syncMu     sync.Mutex // see syncNode
 
 	placeMu   sync.Mutex
 	placement []PlacementRule
@@ -54,6 +75,9 @@ type Manager struct {
 func NewManager(cfg *config.Config, bus *events.Bus, st store.Store) *Manager {
 	m := &Manager{cfg: cfg, bus: bus, db: st, nodes: map[string]*Node{}}
 	m.hooks = &hooks{autostart: cfg.AutostartRetry == nil || *cfg.AutostartRetry, elsewhere: m.runningElsewhere}
+	m.SetCluster(cluster.New(cluster.NewMemory(), cluster.Member{}, 0))
+	m.ownCluster = true // started and stopped with the manager
+	m.jobCtx, m.jobCancel = context.WithCancel(context.Background())
 	return m
 }
 
@@ -79,6 +103,13 @@ func (m *Manager) runningElsewhere(node, uuid string) string {
 // Start.
 func (m *Manager) SetHistory(r *history.Recorder) { m.history = r }
 
+// Bus is the event bus the manager publishes on.
+func (m *Manager) Bus() *events.Bus { return m.bus }
+
+// SetHostKeys shares the SSH host keys virtdock trusts itself through hk.
+// Call before Start.
+func (m *Manager) SetHostKeys(hk *transport.HostKeys) { m.hostKeys = hk }
+
 // UseConfigFile makes the config file at path the node store: nodes added
 // or removed in the UI are written to its nodes: list (see
 // config.SaveNodes), nodes from it can be removed in the UI, and the
@@ -87,8 +118,23 @@ func (m *Manager) SetHistory(r *history.Recorder) { m.history = r }
 func (m *Manager) UseConfigFile(path string) { m.configFile = path }
 
 // Start launches connection loops for all configured and stored nodes.
+//
+// ctx should outlive the shutdown signal until Drain is done: the jobs
+// that drain use the nodes' connections.
 func (m *Manager) Start(ctx context.Context) error {
 	m.ctx = ctx
+	if m.ownCluster {
+		if err := m.cl.Start(ctx); err != nil {
+			return err
+		}
+		go func() {
+			<-ctx.Done()
+			// Leaving runs after ctx ended, so it can't use ctx itself.
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			m.cl.Stop(sctx)
+		}()
+	}
 	m.loadJobs()
 	m.loadPlacement()
 	source := "config"
@@ -117,17 +163,18 @@ func (m *Manager) Start(ctx context.Context) error {
 			m.notifyBackground(nc.ID, notifications.Subject{Type: "node", Name: nc.ID}, "Node "+nc.ID+" wasn't loaded", err.Error())
 		}
 	}
+	// What the other instances' nodes look like now, instead of after
+	// their next poll.
+	m.cl.Send(topicStateRequest, stateRequest{})
 	return nil
 }
 
 func (m *Manager) add(nc config.NodeConfig, source string) error {
-	n, err := newNode(nc, source, m.cfg, m.bus)
-	if n != nil {
-		n.hooks, n.rec = m.hooks, m.history
-	}
+	n, err := newNode(nc, source, m.cfg, m.bus, m.hostKeys)
 	if err != nil {
 		return err
 	}
+	n.hooks, n.rec, n.peers = m.hooks, m.history, m.cl
 	m.mu.Lock()
 	if _, exists := m.nodes[nc.ID]; exists {
 		m.mu.Unlock()
@@ -138,6 +185,7 @@ func (m *Manager) add(nc config.NodeConfig, source string) error {
 	m.nodes[nc.ID] = n
 	m.order = append(m.order, nc.ID)
 	m.mu.Unlock()
+	m.shard.Add(ctx, nc.ID) // owned or not, before it connects
 	go n.run(ctx)
 	return nil
 }
@@ -185,21 +233,39 @@ func (m *Manager) Add(nc config.NodeConfig) (Summary, error) {
 	if err := m.persist(nc.ID); err != nil {
 		return Summary{}, err
 	}
+	m.cl.Send(topicNodes, nodeChange{ID: nc.ID})
 	m.bus.Log("info", nc.ID, "virtdock", "Node "+nc.Name+" added")
 	n, _ := m.Get(nc.ID)
 	return n.Summary(), nil
 }
 
 func (m *Manager) Remove(id string) error {
+	n, err := m.Get(id)
+	if err != nil {
+		return err
+	}
+	if n.source == "config" {
+		return errors.New("node is defined in the config file; remove it there")
+	}
+	if err := m.removeLocal(id); err != nil {
+		return err
+	}
+	m.bus.Log("info", id, "virtdock", "Node "+n.Name()+" removed")
+	if err := m.persist(id); err != nil {
+		return err
+	}
+	m.cl.Send(topicNodes, nodeChange{ID: id})
+	return nil
+}
+
+// removeLocal stops this instance's connection to the node and forgets
+// it. The database is the caller's business.
+func (m *Manager) removeLocal(id string) error {
 	m.mu.Lock()
 	n, ok := m.nodes[id]
 	if !ok {
 		m.mu.Unlock()
 		return ErrNotFound
-	}
-	if n.source == "config" {
-		m.mu.Unlock()
-		return errors.New("node is defined in the config file; remove it there")
 	}
 	delete(m.nodes, id)
 	for i, x := range m.order {
@@ -209,11 +275,11 @@ func (m *Manager) Remove(id string) error {
 		}
 	}
 	m.mu.Unlock()
+	m.shard.Remove(m.ctx, id)
 	n.cancel()
 	n.t.Close()
-	m.bus.Log("info", id, "virtdock", "Node "+n.Name()+" removed")
-	m.bus.Publish("node.removed", map[string]string{"id": id})
-	return m.persist(id)
+	m.bus.PublishLocal("node.removed", map[string]string{"id": id})
+	return nil
 }
 
 // ErrBusy: the node is in a running job, such as a migration.
@@ -256,16 +322,18 @@ func (m *Manager) Update(id string, u config.NodeConfig) (Summary, error) {
 	next.Name, next.Description, next.MigrationURI, next.AutostartRetry = u.Name, strings.TrimSpace(u.Description), strings.TrimSpace(u.MigrationURI), u.AutostartRetry
 	next.URI, next.IdentityFile = u.URI, strings.TrimSpace(u.IdentityFile)
 
-	if next.URI == old.URI && next.IdentityFile == old.IdentityFile {
-		n.cfgMu.Lock()
-		n.cfg = next
-		n.cfgMu.Unlock()
-	} else if err := m.reconnect(n, next); err != nil {
+	if next.URI != old.URI || next.IdentityFile != old.IdentityFile {
+		if err := m.checkIdle(n); err != nil {
+			return Summary{}, err
+		}
+	}
+	if err := m.apply(n, next); err != nil {
 		return Summary{}, err
 	}
 	if err := m.persist(id); err != nil {
 		return Summary{}, err
 	}
+	m.cl.Send(topicNodes, nodeChange{ID: id})
 	msg := "Node " + next.Name + " changed"
 	if old.Name != next.Name {
 		msg = "Node " + old.Name + " renamed to " + next.Name
@@ -276,8 +344,34 @@ func (m *Manager) Update(id string, u config.NodeConfig) (Summary, error) {
 		return Summary{}, err
 	}
 	sum := cur.Summary()
-	m.bus.Publish("node", sum)
+	m.bus.PublishLocal("node", sum)
 	return sum, nil
+}
+
+// apply gives the node the settings next: in place, or with a new
+// connection when the URI or identity changed.
+func (m *Manager) apply(n *Node, next config.NodeConfig) error {
+	old := n.Config()
+	if next.URI == old.URI && next.IdentityFile == old.IdentityFile {
+		n.cfgMu.Lock()
+		n.cfg = next
+		n.cfgMu.Unlock()
+		return nil
+	}
+	return m.reconnect(n, next)
+}
+
+// checkIdle refuses while a job runs on the node, on any instance.
+func (m *Manager) checkIdle(n *Node) error {
+	id := n.ID()
+	m.jobsMu.Lock()
+	defer m.jobsMu.Unlock()
+	for _, j := range m.jobs {
+		if j.Status == "running" && (j.Node == id || j.Target == id) {
+			return busyError{fmt.Sprintf("%q is running on %s; change the connection when it's done", j.Title, n.Name())}
+		}
+	}
+	return nil
 }
 
 // nameTaken reports whether a node other than id has this name.
@@ -295,19 +389,11 @@ func (m *Manager) nameTaken(id, name string) bool {
 // reconnect replaces a node by one with a new connection, in the same
 // place, with the metric history it had.
 func (m *Manager) reconnect(old *Node, nc config.NodeConfig) error {
-	m.jobsMu.Lock()
-	for _, j := range m.jobs {
-		if j.Status == "running" && (j.Node == nc.ID || j.Target == nc.ID) {
-			m.jobsMu.Unlock()
-			return busyError{fmt.Sprintf("%q is running on %s; change the connection when it's done", j.Title, old.Name())}
-		}
-	}
-	m.jobsMu.Unlock()
-	n, err := newNode(nc, old.source, m.cfg, m.bus)
+	n, err := newNode(nc, old.source, m.cfg, m.bus, m.hostKeys)
 	if err != nil {
 		return err
 	}
-	n.hooks, n.rec = m.hooks, m.history
+	n.hooks, n.rec, n.peers = m.hooks, m.history, m.cl
 	old.mu.RLock()
 	n.history = slices.Clone(old.history)
 	n.vmHist = maps.Clone(old.vmHist)
@@ -322,6 +408,8 @@ func (m *Manager) reconnect(old *Node, nc config.NodeConfig) error {
 	}
 	m.nodes[nc.ID] = n
 	m.mu.Unlock()
+	// The shard tells the node in the map about changes from now on.
+	n.setOwner(m.shard.Owns(nc.ID))
 	old.cancel()
 	old.t.Close()
 	go n.run(ctx)
@@ -368,7 +456,6 @@ type Job struct {
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished,omitzero"`
 	User     string    `json:"user,omitempty"`
-	owner    string    // user ID of whoever started it
 	// Progress, when known: Done of Total bytes (Total 0 = unknown size).
 	Done  int64 `json:"done,omitempty"`
 	Total int64 `json:"total,omitempty"`
@@ -384,7 +471,16 @@ type Job struct {
 	Phase  string `json:"phase,omitempty"`
 	Detail string `json:"detail,omitempty"`
 
-	cancel context.CancelFunc
+	owner    string             // user ID of whoever started it
+	instance string             // the virtdock instance running it
+	cancel   context.CancelFunc // set while it runs on this instance
+}
+
+// record is the job as stored and sent to the other instances.
+func (j *Job) record() jobRecord {
+	out := jobRecord{Job: *j, Owner: j.owner, Instance: j.instance}
+	out.cancel = nil
+	return out
 }
 
 // JobCtl lets a running job report progress and its result.
@@ -404,10 +500,10 @@ func (c *JobCtl) Progress(done, total int64) {
 	if publish {
 		c.last = now
 	}
-	snap := *c.j
+	rec := c.j.record()
 	c.m.jobsMu.Unlock()
 	if publish {
-		c.m.bus.Publish("job", snap)
+		c.m.publishJob(rec)
 	}
 }
 
@@ -423,10 +519,10 @@ func (c *JobCtl) Report(phase, detail string, done, total int64) {
 	if publish {
 		c.last = now
 	}
-	snap := *c.j
+	rec := c.j.record()
 	c.m.jobsMu.Unlock()
 	if publish {
-		c.m.bus.Publish("job", snap)
+		c.m.publishJob(rec)
 	}
 }
 
@@ -436,31 +532,96 @@ func (c *JobCtl) SetResult(r string) {
 	c.m.jobsMu.Unlock()
 }
 
-// CancelJob stops a running job.
+// publishJob tells this instance's browsers and the other instances
+// about a job.
+func (m *Manager) publishJob(r jobRecord) {
+	m.bus.PublishLocal("job", r.Job)
+	m.cl.Send(topicJob, r)
+}
+
 // ErrNotYourJob is returned when someone other than the job's owner or an
 // admin tries to cancel it.
 var ErrNotYourJob = errors.New("only the user who started a job, or an admin, may cancel it")
+
+// ErrDraining: this instance is shutting down and starts no new jobs.
+var ErrDraining = errors.New("this virtdock instance is shutting down and starts no new tasks; try again in a moment")
 
 // JobUser is who starts a job.
 type JobUser struct{ ID, Name string }
 
 // CancelJob cancels a running job of uid, or any job when admin is set.
+// A job running on another instance is cancelled there.
 func (m *Manager) CancelJob(id, uid string, admin bool) error {
+	m.jobsMu.Lock()
+	i := slices.IndexFunc(m.jobs, func(j *Job) bool { return j.ID == id })
+	if i < 0 {
+		m.jobsMu.Unlock()
+		return fmt.Errorf("%w: job %s", ErrNotFound, id)
+	}
+	j := m.jobs[i]
+	if !admin && j.owner != uid {
+		m.jobsMu.Unlock()
+		return ErrNotYourJob
+	}
+	if j.Status != "running" {
+		m.jobsMu.Unlock()
+		return errors.New("job is not running")
+	}
+	if j.cancel != nil {
+		j.cancel()
+		m.jobsMu.Unlock()
+		return nil
+	}
+	inst := j.instance
+	m.jobsMu.Unlock()
+	if !m.cl.Alive(inst) {
+		return errors.New("the virtdock instance running this job is gone; it will be marked as interrupted")
+	}
+	m.cl.Send(topicJobCancel, jobCancel{ID: id})
+	return nil
+}
+
+// cancelLocal cancels a job if it runs on this instance.
+func (m *Manager) cancelLocal(id string) {
 	m.jobsMu.Lock()
 	defer m.jobsMu.Unlock()
 	for _, j := range m.jobs {
-		if j.ID == id {
-			if !admin && j.owner != uid {
-				return ErrNotYourJob
-			}
-			if j.Status != "running" || j.cancel == nil {
-				return errors.New("job is not running")
-			}
+		if j.ID == id && j.cancel != nil && j.Status == "running" {
 			j.cancel()
-			return nil
 		}
 	}
-	return fmt.Errorf("%w: job %s", ErrNotFound, id)
+}
+
+// applyJob takes news about a job running on another instance.
+func (m *Manager) applyJob(r jobRecord) {
+	m.jobsMu.Lock()
+	i := slices.IndexFunc(m.jobs, func(j *Job) bool { return j.ID == r.ID })
+	switch {
+	case i >= 0 && m.jobs[i].cancel != nil:
+		m.jobsMu.Unlock()
+		return // ours: we know better
+	case i >= 0:
+		*m.jobs[i] = r.Job
+		m.jobs[i].owner, m.jobs[i].instance = r.Owner, r.Instance
+	default:
+		j := r.Job
+		j.owner, j.instance, j.cancel = r.Owner, r.Instance, nil
+		m.jobs = append(m.jobs, &j)
+		m.trimJobsLocked()
+	}
+	m.jobsMu.Unlock()
+	m.bus.PublishLocal("job", r.Job)
+}
+
+// trimJobsLocked keeps the newest maxJobs jobs, and every running one.
+func (m *Manager) trimJobsLocked() {
+	for extra := len(m.jobs) - maxJobs; extra > 0; extra-- {
+		i := slices.IndexFunc(m.jobs, func(j *Job) bool { return j.Status != "running" })
+		if i < 0 {
+			return
+		}
+		m.jobs = slices.Delete(m.jobs, i, i+1)
+	}
 }
 
 func (m *Manager) Jobs() []Job {
@@ -468,14 +629,16 @@ func (m *Manager) Jobs() []Job {
 	defer m.jobsMu.Unlock()
 	out := make([]Job, 0, len(m.jobs))
 	for i := len(m.jobs) - 1; i >= 0; i-- {
-		out = append(out, *m.jobs[i])
+		j := *m.jobs[i]
+		j.cancel = nil
+		out = append(out, j)
 	}
 	return out
 }
 
 // RunJob starts fn as a background job that shows up in the jobs list, like
 // a migration does. nodeID may be empty for jobs that aren't about one node.
-func (m *Manager) RunJob(kind, title string, user JobUser, nodeID string, fn func(ctx context.Context, c *JobCtl) error) Job {
+func (m *Manager) RunJob(kind, title string, user JobUser, nodeID string, fn func(ctx context.Context, c *JobCtl) error) (Job, error) {
 	return m.startJob(kind, title, user, nodeID, nil, fn)
 }
 
@@ -483,25 +646,40 @@ func (m *Manager) RunJob(kind, title string, user JobUser, nodeID string, fn fun
 // history.
 const maxJobs = 200
 
+// newJobID returns an ID unique across instances, sorting by time.
+func newJobID() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return "job-" + strconv.FormatInt(time.Now().UnixMilli(), 36) + hex.EncodeToString(b)
+}
+
 // startJob runs fn in the background as a job. meta, if set, fills in
 // fields such as Domain before the job is first published.
-func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, meta func(*Job), fn func(ctx context.Context, c *JobCtl) error) Job {
-	ctx, cancel := context.WithTimeout(m.ctx, 6*time.Hour)
-	m.jobsMu.Lock()
-	m.jobSeq++
-	j := &Job{ID: fmt.Sprintf("job-%d", m.jobSeq), Kind: kind, Title: title, Node: nodeID, Status: "running", Started: time.Now(), User: user.Name, owner: user.ID, cancel: cancel}
+func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, meta func(*Job), fn func(ctx context.Context, c *JobCtl) error) (Job, error) {
+	ctx, cancel := context.WithTimeout(m.jobCtx, 6*time.Hour)
+	j := &Job{ID: newJobID(), Kind: kind, Title: title, Node: nodeID, Status: "running", Started: time.Now(),
+		User: user.Name, owner: user.ID, instance: m.cl.ID(), cancel: cancel}
 	if meta != nil {
 		meta(j)
 	}
-	m.jobs = append(m.jobs, j)
-	if len(m.jobs) > maxJobs {
-		m.jobs = m.jobs[len(m.jobs)-maxJobs:]
+	m.jobsMu.Lock()
+	// Checked under jobsMu, which Drain takes too: no job starts after
+	// Drain began waiting.
+	if m.draining.Load() {
+		m.jobsMu.Unlock()
+		cancel()
+		return Job{}, ErrDraining
 	}
-	snap := *j
+	m.jobsWG.Add(1)
+	m.jobs = append(m.jobs, j)
+	m.trimJobsLocked()
+	rec := j.record()
 	m.jobsMu.Unlock()
-	m.bus.Publish("job", snap)
+	m.publishJob(rec)
+	m.saveJob(rec, false) // running jobs are stored too: see reapJobs
 
 	go func() {
+		defer m.jobsWG.Done()
 		defer cancel()
 		err := fn(ctx, &JobCtl{m: m, j: j})
 		m.jobsMu.Lock()
@@ -519,12 +697,50 @@ func (m *Manager) startJob(kind, title string, user JobUser, nodeID string, meta
 			j.Status = "done"
 			j.Phase, j.Detail = "", ""
 		}
-		snap := *j
+		j.cancel = nil
+		rec := j.record()
 		m.jobsMu.Unlock()
-		m.bus.Publish("job", snap)
-		m.saveJob(snap)
+		m.publishJob(rec)
+		m.saveJob(rec, true)
 	}()
-	return snap
+	return rec.Job, nil
+}
+
+// Drain prepares for shutdown: no new jobs start, and the running ones
+// get until timeout (or stop closing) to finish before they're
+// cancelled. It returns when they've all ended.
+func (m *Manager) Drain(timeout time.Duration, stop <-chan struct{}) {
+	m.jobsMu.Lock()
+	m.draining.Store(true)
+	n := 0
+	for _, j := range m.jobs {
+		if j.cancel != nil {
+			n++
+		}
+	}
+	m.jobsMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.jobsWG.Wait()
+		close(done)
+	}()
+	if n > 0 {
+		slog.Info("waiting for running tasks to finish before stopping", "tasks", n, "timeout", timeout)
+	}
+	select {
+	case <-done:
+		return
+	case <-time.After(timeout):
+		slog.Warn("tasks still running at shutdown are cancelled")
+	case <-stop:
+		slog.Warn("stopping now: tasks still running are cancelled")
+	}
+	m.jobCancel()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		slog.Error("tasks didn't end after being cancelled")
+	}
 }
 
 type MigrateRequest struct {
@@ -673,7 +889,7 @@ func (m *Manager) Migrate(srcID, domain string, req MigrateRequest, user JobUser
 			dst.Refresh()
 		}
 		return err
-	}), nil
+	})
 }
 
 // secModels returns the node's security drivers, or nil if unknown.

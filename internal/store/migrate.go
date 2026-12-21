@@ -43,6 +43,9 @@ var LegacyFiles = []LegacyFile{
 const (
 	SecretSession = "session" // {"key": "<hex>"}: signs session cookies
 	SecretSSH     = "ssh"     // {"privateKey": "<PEM>"}: virtdock's own SSH key
+	// {"key": "<token>"}: the generated setup token, while there is no
+	// admin, so every instance asks for the same one.
+	SecretSetupToken = "setup-token"
 )
 
 // ImportReport says what ImportDataDir did.

@@ -183,15 +183,21 @@ func TestFailedJobRaises(t *testing.T) {
 	s := notifications.New(nil, nil, time.Now)
 	m.SetNotifications(s)
 	done := make(chan struct{})
-	j := m.startJob("test", "Copy disk", JobUser{}, "virt2", nil, func(context.Context, *JobCtl) error {
+	j, err := m.startJob("test", "Copy disk", JobUser{}, "virt2", nil, func(context.Context, *JobCtl) error {
 		defer close(done)
 		return errors.New("boom")
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	<-done
 	waitFor(t, "notification", 2*time.Second, func() bool { return len(s.List()) == 1 })
 	// The job saves the task history after raising the notification; wait
 	// for it, or closing the database races with the write.
-	waitFor(t, "history saved", 2*time.Second, func() bool { _, err := m.db.Get(context.Background(), store.Jobs, j.ID); return err == nil })
+	waitFor(t, "history saved", 2*time.Second, func() bool {
+		r, err := store.GetJSON[jobRecord](context.Background(), m.db, store.Jobs, j.ID)
+		return err == nil && r.Status == "failed"
+	})
 	l := s.List()
 	if l[0].Kind != "task-failed" || l[0].Title != `Task "Copy disk" failed` || l[0].Message != "boom" || l[0].Subject.Name != j.ID {
 		t.Fatalf("%+v", l[0])

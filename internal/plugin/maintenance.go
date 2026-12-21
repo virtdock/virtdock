@@ -20,17 +20,33 @@ type maintenanceCache struct {
 // MaintenanceBusy tells whether the "Updates & maintenance" plugin is
 // working on a node right now (it may be rebooting it on purpose). False
 // when that plugin isn't installed or doesn't answer.
+//
+// The plugin runs on the leader. There the answer is asked for when it's
+// older than 30 s; the leader also sends it to the other instances every
+// 30 s (lead), and they use it while it's fresh.
 func (r *Runtime) MaintenanceBusy(node string) bool {
 	if r == nil {
 		return false
 	}
 	c := &r.maint
+	if !r.isLeading() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return time.Since(c.at) < 2*time.Minute && c.busy[node]
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if time.Since(c.at) > 30*time.Second {
 		c.busy, c.at = r.askMaintenance(), time.Now()
 	}
 	return c.busy[node]
+}
+
+// set stores an answer the leader sent.
+func (c *maintenanceCache) set(busy map[string]bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.busy, c.at = busy, time.Now()
 }
 
 // askMaintenance reads the maintenance plugin's overview through the same

@@ -1,0 +1,13 @@
+{{- if and .Values.podDisruptionBudget.enabled (include "virtdock.multi" .) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "virtdock.fullname" . }}
+  labels:
+    {{- include "virtdock.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "virtdock.selectorLabels" . | nindent 6 }}
+{{- end }}

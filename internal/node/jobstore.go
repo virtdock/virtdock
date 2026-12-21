@@ -5,57 +5,85 @@ import (
 	"log/slog"
 	"math"
 	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/store"
 )
 
-// Finished jobs are kept in the database (collection jobs), so the task
-// history survives a restart. Running jobs are not: they belong to the
-// virtdock instance that runs them.
+// Jobs are kept in the database (collection jobs): running ones, so every
+// instance lists them and the leader notices when the instance running
+// one dies (reapJobs), and finished ones, so the task history survives a
+// restart. Progress is only sent to the other instances, not stored.
 
-// loadJobs reads the task history. Jobs recorded as running (by an older
-// virtdock) are marked as interrupted.
+// loadJobs reads the jobs. Running jobs of instances that are gone (an
+// older virtdock, or one that crashed) are marked as interrupted.
 func (m *Manager) loadJobs() {
-	ctx, cancel := store.Ctx()
-	defer cancel()
-	jobs, err := store.ListJSON[*Job](ctx, m.db, store.Jobs, func(id string, err error) {
-		slog.Warn("skipping a task that doesn't decode", "job", id, "err", err)
-	})
+	recs, err := m.readJobs()
 	if err != nil {
 		slog.Warn("task history unreadable, starting a new one", "err", err)
 		return
 	}
-	sort.SliceStable(jobs, func(i, k int) bool { return jobs[i].Started.Before(jobs[k].Started) })
+	var dead []jobRecord
 	m.jobsMu.Lock()
-	defer m.jobsMu.Unlock()
-	for _, j := range jobs {
-		if j.Status == "running" {
-			j.Status, j.Error = "failed", "interrupted: virtdock stopped while it ran"
-			if j.Finished.IsZero() {
-				j.Finished = j.Started
+	jobs := make([]*Job, 0, len(recs))
+	for _, r := range recs {
+		if r.Status == "running" && !m.cl.Alive(r.Instance) {
+			r.Status, r.Error = "failed", "interrupted: virtdock stopped while it ran"
+			if r.Finished.IsZero() {
+				r.Finished = r.Started
 			}
+			dead = append(dead, r)
 		}
-		if n, err := strconv.Atoi(strings.TrimPrefix(j.ID, "job-")); err == nil && n > m.jobSeq {
-			m.jobSeq = n
-		}
-	}
-	if len(jobs) > maxJobs {
-		jobs = jobs[len(jobs)-maxJobs:]
+		j := r.Job
+		j.owner, j.instance, j.cancel = r.Owner, r.Instance, nil
+		jobs = append(jobs, &j)
 	}
 	m.jobs = append(jobs, m.jobs...)
+	m.trimJobsLocked()
+	m.jobsMu.Unlock()
+	for _, r := range dead {
+		m.saveJob(r, false)
+	}
 }
 
-// saveJob records a finished job and drops the oldest ones beyond
-// maxJobs; errors are only logged, the history is a convenience.
-func (m *Manager) saveJob(j Job) {
+// reloadJobs merges the stored jobs into the list after messages may
+// have been lost. Jobs running here are left alone.
+func (m *Manager) reloadJobs() {
+	recs, err := m.readJobs()
+	if err != nil {
+		slog.Warn("reloading the task list failed", "err", err)
+		return
+	}
+	for _, r := range recs {
+		m.applyJob(r)
+	}
+}
+
+// readJobs returns the stored jobs, oldest first.
+func (m *Manager) readJobs() ([]jobRecord, error) {
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	recs, err := store.ListJSON[jobRecord](ctx, m.db, store.Jobs, func(id string, err error) {
+		slog.Warn("skipping a task that doesn't decode", "job", id, "err", err)
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(recs, func(i, k int) bool { return recs[i].Started.Before(recs[k].Started) })
+	return recs, nil
+}
+
+// saveJob stores a job; trim also drops the oldest finished ones beyond
+// maxJobs. Errors are only logged: the history is a convenience.
+func (m *Manager) saveJob(r jobRecord, trim bool) {
 	ctx, cancel := store.Ctx()
 	defer cancel()
 	err := m.db.Tx(ctx, store.Jobs, func(tx store.Docs) error {
-		if err := store.PutJSON(ctx, tx, store.Jobs, j.ID, j); err != nil {
+		if err := store.PutJSON(ctx, tx, store.Jobs, r.ID, r); err != nil {
 			return err
+		}
+		if !trim {
+			return nil
 		}
 		docs, err := tx.List(ctx, store.Jobs)
 		if err != nil {
@@ -69,7 +97,7 @@ func (m *Manager) saveJob(j Job) {
 		return nil
 	})
 	if err != nil {
-		slog.Warn("saving the task history failed", "job", j.ID, "err", err)
+		slog.Warn("saving the task history failed", "job", r.ID, "err", err)
 	}
 }
 

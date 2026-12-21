@@ -3,6 +3,7 @@
 	import { vmApi, type MachineChoices, type Settings } from '../api';
 	import Icon from '../components/Icon.svelte';
 	import CpuPicker from './CpuPicker.svelte';
+	import XmlEditor from '../components/XmlEditor.svelte';
 	import { change, isRunning, MiB, type VMProps } from './util';
 	import { session } from '../stores/session.svelte';
 	const operator = $derived(session.can('operator'));
@@ -130,8 +131,12 @@
 			xmlErr = (e as Error).message;
 		}
 	}
+	// Load when the editor opens or another VM is shown. Untracked: loadXML
+	// reads node and vm, which the page replaces on every background reload
+	// (every 5 s), and reloading then would wipe the text being edited.
 	$effect(() => {
-		if (xmlOpen) loadXML();
+		void uuid;
+		if (xmlOpen) untrack(loadXML);
 	});
 	async function saveXML() {
 		const ok = await change(() => vmApi.defineXML(node.id, vm.name, xml), 'XML saved', reload);
@@ -254,7 +259,7 @@
 			<div class="card-body">
 				{#if xmlErr}<div class="alert" style="margin-bottom:.75rem">{xmlErr}</div>{/if}
 				<p class="hint" style="margin-top:0">The persistent definition. libvirt validates it when saving; the name and UUID must stay the same. See the <a href="https://libvirt.org/formatdomain.html" target="_blank" rel="noreferrer">domain XML reference</a>.</p>
-				<textarea class="input xml" readonly={!admin} bind:value={xml} spellcheck="false" aria-label="Domain XML"></textarea>
+				<XmlEditor bind:value={xml} readonly={!admin} label="Domain XML" />
 				{#if admin}<div class="toolbar" style="justify-content:flex-end;margin-top:.75rem">
 					<button class="btn" disabled={xml === xmlOrig} onclick={() => (xml = xmlOrig)}>Discard</button>
 					<button class="btn primary" disabled={xml === xmlOrig} onclick={saveXML}><Icon name="save" size={16} /> Save XML</button>
@@ -293,11 +298,5 @@
 	}
 	.boot :global(.up) {
 		transform: rotate(180deg);
-	}
-	.xml {
-		min-height: 28rem;
-		width: 100%;
-		white-space: pre;
-		tab-size: 2;
 	}
 </style>

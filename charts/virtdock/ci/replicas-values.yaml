@@ -1,0 +1,22 @@
+# Several stateless replicas sharing postgres, with valkey for the messages
+# between them and an autoscaler.
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetMemoryUtilizationPercentage: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 600
+
+database:
+  driver: postgres
+  existingSecret: virtdock-db
+
+cluster:
+  driver: valkey
+  url: valkey://:placeholder@valkey.db.svc:6379/0
+
+drainTimeout: 20m
+terminationGracePeriodSeconds: 1230

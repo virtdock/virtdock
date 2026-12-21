@@ -1,8 +1,8 @@
 # HTTP API and extending virtdock
 
 The web UI uses only this API. Requests that change state must send the header
-`X-Requested-With: virtdock` (CSRF protection), and every route except `/api/healthz` and the
-sign-in routes needs a session.
+`X-Requested-With: virtdock` (CSRF protection), and every route except `/api/healthz`,
+`/api/readyz` and the sign-in routes needs a session.
 
 Each route needs a role (see [Who can do what](../README.md#who-can-do-what)): reads need
 **viewer**, changes need **operator**, and routes that reach the host itself need **admin**.
@@ -15,6 +15,8 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | Method | Path                                          |                                   |
 | ------ | --------------------------------------------- | --------------------------------- |
 | GET    | `/api/healthz`                                | liveness, no sign-in needed       |
+| GET    | `/api/readyz`                                 | readiness: 503 while this instance stops ([cluster.md](cluster.md)) |
+| GET    | `/api/cluster`                                | admin: the virtdock instances, the leader, and which instance polls each node |
 | GET    | `/api/nodes`, `/api/nodes/{id}`               | node summaries                    |
 | PATCH  | `/api/nodes/{id}` `{name, uri, description, identityFile, migrationURI, autostartRetry}` | admin: rename a node or change its connection (the ID stays; a new `uri` reconnects) |
 | GET    | `/api/nodes/{id}/config`                      | admin: the node's settings, for editing |
@@ -37,7 +39,7 @@ The full list is in [internal/api/policy.go](../internal/api/policy.go). A missi
 | GET    | `…/pools/{pool}/import-check?name=`           | validate a name before uploading  |
 | POST   | `…/pools/{pool}/upload?name=` (raw body)      | upload an image (decompresses .xz/.gz/.bz2/.zst) |
 | POST   | `…/pools/{pool}/download` `{url, name?}`      | download job; `result` = volume path |
-| POST   | `/api/jobs/{job}/cancel`                      | cancel a running job (your own; admins any) |
+| POST   | `/api/jobs/{job}/cancel`                      | cancel a running job (your own; admins any). While an instance stops, new jobs get 503 with `Retry-After` |
 | GET    | `/api/nodes/{id}/devices`, `/api/nodes/{id}/interfaces` | host PCI/USB devices, host NICs |
 | GET, POST | `/api/nodes/{id}/firewall`                 | firewalld zones                   |
 | POST   | `/api/nodes/{id}/domains/{vm}/{action}`       | start, shutdown, reboot, forceoff, suspend, resume |

@@ -28,7 +28,7 @@
 		"eslint": "^10.17.0",
 		"eslint-plugin-svelte": "^3.24.1",
 		"globals": "^17.15.0",
-		"svelte": "^5.61.1",
+		"svelte": "^5.63.0",
 		"svelte-check": "^4.8.1",
 		"typescript": "^6.0.3",
 		"typescript-eslint": "^8.76.0",
@@ -36,6 +36,14 @@
 		"vitest": "^5.1.2"
 	},
 	"dependencies": {
+		"@codemirror/commands": "^6.11.2",
+		"@codemirror/lang-xml": "^6.1.0",
+		"@codemirror/language": "^6.13.1",
+		"@codemirror/lint": "^6.9.8",
+		"@codemirror/search": "^6.7.3",
+		"@codemirror/state": "^6.7.6",
+		"@codemirror/view": "^6.44.3",
+		"@lezer/highlight": "^1.2.5",
 		"@novnc/novnc": "^1.7.0",
 		"@xterm/addon-fit": "^0.11.0",
 		"@xterm/addon-web-links": "^0.12.0",

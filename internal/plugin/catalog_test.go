@@ -32,7 +32,7 @@ func TestOfficialCatalog(t *testing.T) {
 
 	cfg := &config.Config{DataDir: t.TempDir()}
 	cfg.Plugins.CatalogURL = srv.URL
-	rt := NewRuntime(cfg, nil, "dev")
+	rt := NewRuntime(cfg, nil, nil, "dev")
 	ctx := context.Background()
 
 	got := rt.official(ctx)
@@ -54,7 +54,7 @@ func TestOfficialCatalog(t *testing.T) {
 	}
 
 	// Never read successfully: the built-in list.
-	rt2 := NewRuntime(cfg, nil, "dev")
+	rt2 := NewRuntime(cfg, nil, nil, "dev")
 	if got := rt2.official(ctx); len(got) != len(officialCatalog) {
 		t.Fatalf("fallback: %+v", got)
 	}
@@ -63,7 +63,7 @@ func TestOfficialCatalog(t *testing.T) {
 	cfg2 := &config.Config{DataDir: t.TempDir()}
 	cfg2.Plugins.CatalogURL = "none"
 	before := hits.Load()
-	if got := NewRuntime(cfg2, nil, "dev").official(ctx); len(got) != len(officialCatalog) || hits.Load() != before {
+	if got := NewRuntime(cfg2, nil, nil, "dev").official(ctx); len(got) != len(officialCatalog) || hits.Load() != before {
 		t.Fatalf("none: %+v", got)
 	}
 }

@@ -23,12 +23,15 @@ import (
 	"time"
 
 	"github.com/virtdock/virtdock/internal/auth"
+	"github.com/virtdock/virtdock/internal/cluster"
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/hv"
 	"github.com/virtdock/virtdock/internal/node"
 	"github.com/virtdock/virtdock/internal/notifications"
 	"github.com/virtdock/virtdock/internal/plugin"
+	"github.com/virtdock/virtdock/internal/store"
+	"github.com/virtdock/virtdock/internal/transport"
 )
 
 type Server struct {
@@ -40,7 +43,15 @@ type Server struct {
 	rt      *plugin.Runtime
 	notes   *notifications.Store
 	version string
-	sshKey  string      // virtdock's own public key (nodesetup.go)
+	sshKey  string // virtdock's own public key (nodesetup.go)
+	// hostKeys is where the host keys of nodes that set themselves up go.
+	hostKeys *transport.HostKeys
+	// db keeps the plugins' data (plugindata.go); cl, forward and ready
+	// are about the other instances (cluster.go).
+	db      store.Store
+	cl      *cluster.Cluster
+	forward http.RoundTripper
+	ready   func() error
 	setup   setupTokens // one-time codes of setup commands
 }
 
@@ -57,6 +68,8 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /api/info", s.handleInfo)
+	s.clusterRoutes(mux)
+	s.pluginDataRoutes(mux)
 	s.notificationRoutes(mux)
 	s.nodeSetupRoutes(mux)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -91,7 +104,7 @@ func New(cfg *config.Config, nodes *node.Manager, bus *events.Bus, as *auth.Serv
 			return
 		}
 		s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: deleted a placement rule", userName(r)))
-		s.bus.Publish("placement", nil)
+		s.bus.PublishLocal("placement", nil)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /api/nodes", func(w http.ResponseWriter, r *http.Request) {
@@ -187,8 +200,12 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
-	if errors.Is(err, node.ErrNotFound) {
+	switch {
+	case errors.Is(err, node.ErrNotFound):
 		code = http.StatusNotFound
+	case errors.Is(err, node.ErrDraining):
+		code = http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "5")
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
 }
@@ -303,7 +320,7 @@ func (s *Server) savePlacement(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: saved placement rule %q (%s)", userName(r), saved.Name, strings.Join(saved.VMs, ", ")))
-	s.bus.Publish("placement", nil)
+	s.bus.PublishLocal("placement", nil)
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -460,18 +477,20 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	ch, cancel := s.bus.Subscribe()
 	defer cancel()
 
-	send := func(topic string, data any) error {
-		b, err := json.Marshal(data)
-		if err != nil {
-			return err
+	send := func(topic string, data any, raw []byte) error {
+		if raw == nil {
+			var err error
+			if raw, err = json.Marshal(data); err != nil {
+				return err
+			}
 		}
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", topic, b); err != nil {
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", topic, raw); err != nil {
 			return err
 		}
 		fl.Flush()
 		return nil
 	}
-	if send("nodes", s.nodes.List()) != nil {
+	if send("nodes", s.nodes.List(), nil) != nil {
 		return
 	}
 	ping := time.NewTicker(25 * time.Second)
@@ -486,7 +505,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			fl.Flush()
 		case m := <-ch:
-			if send(m.Topic, m.Data) != nil {
+			if send(m.Topic, m.Data, m.JSON) != nil {
 				return
 			}
 		}

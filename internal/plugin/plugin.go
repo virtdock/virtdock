@@ -94,3 +94,7 @@ func Mount(mux *http.ServeMux, host Host) []Manifest {
 	}
 	return ms
 }
+
+// DataCollection is the database collection a runtime plugin's own data
+// (the storage API, /api/plugin-data) is kept in.
+func DataCollection(id string) string { return "plugin_data/" + id }

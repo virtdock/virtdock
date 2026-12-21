@@ -44,18 +44,24 @@ type VMWhere struct {
 // Placement rules are kept in the database (collection placement).
 
 func (m *Manager) loadPlacement() {
+	m.placeMu.Lock()
+	defer m.placeMu.Unlock()
+	m.loadPlacementLocked()
+}
+
+// loadPlacementLocked reads the rules; the ones in memory stay if the
+// database can't be read. Call with placeMu held.
+func (m *Manager) loadPlacementLocked() {
 	ctx, cancel := store.Ctx()
 	defer cancel()
 	rules, err := store.ListJSON[PlacementRule](ctx, m.db, store.Placement, func(id string, err error) {
 		slog.Warn("skipping a placement rule that doesn't decode", "rule", id, "err", err)
 	})
 	if err != nil {
-		slog.Warn("placement rules unreadable, ignoring them", "err", err)
+		slog.Warn("placement rules unreadable", "err", err)
 		return
 	}
-	m.placeMu.Lock()
 	m.placement = rules
-	m.placeMu.Unlock()
 }
 
 // savePlacementRule stores rule r, or deletes rule id when r is nil.
@@ -112,6 +118,7 @@ func (m *Manager) SavePlacementRule(r PlacementRule) (PlacementRule, error) {
 	}
 	m.placeMu.Lock()
 	defer m.placeMu.Unlock()
+	m.loadPlacementLocked() // another instance may have changed them
 	if slices.ContainsFunc(m.placement, func(o PlacementRule) bool { return o.Name == r.Name && o.ID != r.ID }) {
 		return r, fmt.Errorf("there is already a rule called %q", r.Name)
 	}
@@ -132,6 +139,7 @@ func (m *Manager) SavePlacementRule(r PlacementRule) (PlacementRule, error) {
 		m.placement = prev
 		return r, fmt.Errorf("saving the rules: %w", err)
 	}
+	m.cl.Send(topicPlacement, nil)
 	return r, nil
 }
 
@@ -139,6 +147,7 @@ func (m *Manager) SavePlacementRule(r PlacementRule) (PlacementRule, error) {
 func (m *Manager) DeletePlacementRule(id string) error {
 	m.placeMu.Lock()
 	defer m.placeMu.Unlock()
+	m.loadPlacementLocked()
 	i := slices.IndexFunc(m.placement, func(o PlacementRule) bool { return o.ID == id })
 	if i < 0 {
 		return ErrNoRule
@@ -149,6 +158,7 @@ func (m *Manager) DeletePlacementRule(id string) error {
 		m.placement = prev
 		return fmt.Errorf("saving the rules: %w", err)
 	}
+	m.cl.Send(topicPlacement, nil)
 	return nil
 }
 

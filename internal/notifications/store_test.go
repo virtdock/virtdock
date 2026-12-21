@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/virtdock/virtdock/internal/cluster"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/store"
 	"github.com/virtdock/virtdock/internal/store/storetest"
@@ -142,5 +143,50 @@ func TestPruneDeletesFromDatabase(t *testing.T) {
 	}
 	if _, err := db.Get(context.Background(), store.Notifications, n.ID); err == nil {
 		t.Fatal("pruned notification is still in the database")
+	}
+}
+
+func TestInstancesShareTheList(t *testing.T) {
+	hub := cluster.NewHub()
+	db := storetest.New(t)
+	var stores []*Store
+	var cs []*cluster.Cluster
+	for _, id := range []string{"one", "two"} {
+		c := cluster.New(hub.Backend(), cluster.Member{ID: id}, 300*time.Millisecond)
+		s := New(db, nil, time.Now)
+		s.Connect(c)
+		if err := c.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Stop(context.Background()) })
+		stores, cs = append(stores, s), append(cs, c)
+	}
+	for cs[0].Alone() || cs[1].Alone() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	in := Input{Kind: "vm-crashed", Node: "kvm1", Subject: Subject{Type: "vm", Name: "web"}, Title: "VM web crashed"}
+	// The same problem seen by both instances counts twice, not once.
+	stores[0].Raise(in)
+	stores[1].Raise(in)
+	n, _ := stores[1].Get(ID(in))
+	if n.Count != 2 {
+		t.Fatalf("count after one raise on each instance = %d, want 2", n.Count)
+	}
+	eventually(t, "one sees the count of two", func() bool { n, _ := stores[0].Get(ID(in)); return n.Count == 2 })
+
+	if _, err := stores[0].Dismiss(ID(in), "alice"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "two sees it dismissed", func() bool { n, _ := stores[1].Get(ID(in)); return n.State == Dismissed })
+}
+
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

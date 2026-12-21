@@ -39,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/virtdock/virtdock/internal/cluster"
 	"github.com/virtdock/virtdock/internal/config"
 	db "github.com/virtdock/virtdock/internal/store"
 )
@@ -113,8 +114,9 @@ type Service struct {
 	tokenMu    sync.Mutex
 	setupToken string
 	// Failed password and setup-token attempts, per client and per name.
-	limits        *limiter // per client address
-	accountLimits *limiter // per account name
+	limits        *limiter         // per client address
+	accountLimits *limiter         // per account name
+	peers         *cluster.Cluster // the other instances (cluster.go)
 	hostOK        func(host string) bool
 }
 
@@ -190,11 +192,9 @@ func New(cfg *config.Config, st db.Store) (*Service, error) {
 	if !s.users.hasAdmin() {
 		s.setupToken = cfg.Auth.SetupToken
 		if s.setupToken == "" {
-			b := make([]byte, 18)
-			if _, err := rand.Read(b); err != nil {
+			if s.setupToken, err = loadSetupToken(st); err != nil {
 				return nil, err
 			}
-			s.setupToken = base64.RawURLEncoding.EncodeToString(b)
 		}
 		s.logSetupToken()
 	}
@@ -269,6 +269,38 @@ func (s *Service) LocalMode() string { return s.localMode }
 // loadSecret returns the session signing key: the config's, else the one
 // in the database, which is created on first start. Several instances
 // starting at once agree on one (the transaction).
+// loadSetupToken returns the generated setup token, made by whichever
+// instance came first: the one each instance logs must be the one they
+// all accept.
+func loadSetupToken(st db.Store) (string, error) {
+	ctx, cancel := db.Ctx()
+	defer cancel()
+	type secret struct {
+		Key string `json:"key"`
+	}
+	var tok string
+	err := st.Tx(ctx, db.Secrets, func(tx db.Docs) error {
+		sec, err := db.GetJSON[secret](ctx, tx, db.Secrets, db.SecretSetupToken)
+		if err == nil && len(sec.Key) >= 16 {
+			tok = sec.Key
+			return nil
+		}
+		if err != nil && !errors.Is(err, db.ErrNotFound) {
+			return err
+		}
+		b := make([]byte, 18)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		tok = base64.RawURLEncoding.EncodeToString(b)
+		return db.PutJSON(ctx, tx, db.Secrets, db.SecretSetupToken, secret{Key: tok})
+	})
+	if err != nil {
+		return "", fmt.Errorf("setup token: %w", err)
+	}
+	return tok, nil
+}
+
 func loadSecret(cfg *config.Config, st db.Store) ([]byte, error) {
 	if cfg.Auth.SessionSecret != "" {
 		return []byte(cfg.Auth.SessionSecret), nil
@@ -455,7 +487,7 @@ func (s *Service) userFromRequest(r *http.Request) *User {
 
 // public API paths that do not require a session.
 func isPublic(path string) bool {
-	return path == "/api/healthz" || path == "/api/auth/config" ||
+	return path == "/api/healthz" || path == "/api/readyz" || path == "/api/auth/config" ||
 		path == "/api/auth/login" || path == "/api/auth/logout" ||
 		strings.HasPrefix(path, "/api/auth/oauth/") ||
 		// A machine being set up as a node (its own one-time code is checked
@@ -478,7 +510,10 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.hostOK != nil && !s.hostOK(r.Host) {
+		// Health checks answer whatever name a load balancer uses (they
+		// tell nothing about the nodes, so rebinding gains nothing).
+		probe := r.URL.Path == "/api/healthz" || r.URL.Path == "/api/readyz"
+		if s.hostOK != nil && !probe && !s.hostOK(r.Host) {
 			writeErr(w, http.StatusMisdirectedRequest, "unknown host name "+r.Host+"; add it to baseURL or tls.hosts in the config")
 			return
 		}
@@ -610,8 +645,7 @@ func (s *Service) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(reason string, err error) {
-		s.limits.fail(ipKey)
-		s.accountLimits.fail(userKey)
+		s.failed(failedAttempt{Client: []string{ipKey}, Account: []string{userKey}})
 		slog.Warn("local sign-in failed", "user", req.Username, "ip", ip, "reason", reason, "err", err)
 		writeErr(w, http.StatusUnauthorized, "invalid username or password")
 	}
@@ -697,7 +731,7 @@ func (s *Service) handleClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Token)), []byte(tok)) != 1 {
-		s.limits.fail(keys...)
+		s.failed(failedAttempt{Client: keys})
 		slog.Warn("wrong setup token", "user", u.ID, "ip", s.ClientIP(r))
 		writeErr(w, http.StatusForbidden, "wrong setup token")
 		return
@@ -710,6 +744,12 @@ func (s *Service) handleClaim(w http.ResponseWriter, r *http.Request) {
 	s.tokenMu.Lock()
 	s.setupToken = ""
 	s.tokenMu.Unlock()
+	if s.users != nil && s.users.db != nil {
+		// Used up: the next time there is no admin gets a new one.
+		ctx, cancel := db.Ctx()
+		_ = s.users.db.Delete(ctx, db.Secrets, db.SecretSetupToken)
+		cancel()
+	}
 	slog.Warn("admin role claimed with the setup token", "user", u.ID, "ip", s.ClientIP(r))
 	writeJSON(w, http.StatusOK, stored)
 }

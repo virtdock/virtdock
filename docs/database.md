@@ -6,16 +6,25 @@ virtdock keeps its state in a database:
 |---|---|
 | Users who signed in, their role, and the "sign out everywhere" epoch | `users` |
 | Nodes added in the UI (nodes from the config file stay there) | `nodes` |
-| Finished tasks (the last 200) | `jobs` |
+| Tasks, running and the last 200 finished | `jobs` |
 | Placement rules | `placement` |
 | Notifications in the bell, and how far each node's journal was read | `notifications`, `journal_cursors` |
-| The session signing key, virtdock's own SSH key | `secrets` |
+| The session signing key, virtdock's own SSH key, the setup token while there's no admin | `secrets` |
+| Host keys trusted on first use or reported by the setup command | `host_keys` |
+| Installed plugins, and each plugin's own data ([storage API](plugins.md)) | `plugins`, `plugin_data/<id>` |
 | Metric history: 1-minute and 1-hour averages for every node and VM | samples table |
 
-Still kept as files in `dataDir`: the TLS certificate (`tls/`), trusted host keys
-(`known_hosts`), plugins (`plugins/`), and a copy of virtdock's SSH key in `ssh/id_ed25519`
-(ssh reads it from there; the database copy wins if they differ, and the other file is
-kept as `id_ed25519.old`).
+Still kept as files in `dataDir`: the TLS certificate (`tls/`) and copies that are made
+again from the database when missing:
+
+- `known_hosts`: ssh reads it from there, and its lines are merged into the database at start;
+- the plugin packages (`plugins/`): the leader downloads missing ones again;
+- virtdock's SSH key in `ssh/id_ed25519`: the database copy wins if they differ, and the
+  other file is kept as `id_ed25519.old`.
+
+With postgres and several instances ([cluster.md](cluster.md)), `dataDir` can be thrown
+away. The cluster driver adds two tables of its own, `virtdock_leases` and
+`virtdock_messages`.
 
 ## Drivers
 
@@ -108,24 +117,8 @@ Rough size: a node or VM writes one row a minute, about 1.5 MB a month in SQLite
 
 ## Several virtdock instances
 
-With postgres, the state lives in one place, and the parts that must agree across
-instances already do:
-
-- users are read from the database on every request, so a role change or "sign out
-  everywhere" on one instance applies to all of them at once;
-- all instances use the same session key (cookies work on any of them) and the same SSH key;
-- changes that check other records ("not the last admin") run in a transaction holding a
-  postgres advisory lock;
-- notifications, nodes, tasks and rules are written one record at a time, so one instance
-  never overwrites another's records with its own stale list.
-
-What still lives in each process, and is why the Helm chart keeps `replicas: 1` for now:
-the connections to the nodes (each instance would poll every node), the live event stream
-(an action on one instance isn't pushed to browsers connected to another), running tasks
-and consoles, task IDs (`job-N` counts per process), and the in-memory lists of nodes,
-notifications and placement rules, which are loaded at startup. Running replicas needs a
-leader for background work (autostart retries, journal watching), cross-instance events
-(postgres `LISTEN/NOTIFY`), and reloading those lists when another instance changes them.
+With postgres, several virtdock instances can share one database: replicas in Kubernetes, or
+the Linux package on more than one machine. See [cluster.md](cluster.md).
 
 ## Adding a driver
 

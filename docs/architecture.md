@@ -12,7 +12,9 @@ updates flow between the browser and the hosts.
 
 virtdock is a single Go binary with the web UI built in. It talks to libvirtd on each host over
 SSH (or TCP, or a local socket), so nothing needs to be installed on the hosts beyond libvirt
-itself. What it does run on a host is listed in
+itself. Its state is in a database: SQLite in the data directory, or Postgres
+([database.md](database.md)). With Postgres, several virtdock instances can share the work
+behind a load balancer ([cluster.md](cluster.md)). What it does run on a host is listed in
 [What virtdock runs on your hosts](../README.md#what-virtdock-runs-on-your-hosts).
 
 ## Code layers
@@ -32,6 +34,15 @@ How the layers divide the work, from the browser down:
 - **`internal/node`**: the core. It keeps one connection per host alive, reconnecting with
   backoff, and samples metrics every `pollInterval`. It also runs long tasks (migration, image
   downloads) as cancellable jobs. Changes are published on **`internal/events`**.
+- **`internal/cluster`**: lets several virtdock instances share the work. It tracks which
+  instances are alive and which one leads, sends messages between them, and assigns each node
+  to one instance, which polls it. With one virtdock it runs in memory. See
+  [cluster.md](cluster.md).
+- **`internal/store`**: the database (`sqlite` or `postgres`, in `store/sqlstore`): JSON documents
+  by collection, and metric samples. **`internal/history`** keeps the 1-minute and 1-hour
+  averages behind the graphs. **`internal/notifications`** is the bell.
+- **`internal/plugin`**: runtime plugins. Each one is a separate process with its own UI; the leader
+  instance runs them, and the API forwards their requests there.
 - **`internal/hv`**: the driver interface. The real implementation speaks the libvirt RPC
   protocol in pure Go ([go-libvirt](https://github.com/digitalocean/go-libvirt), no cgo); the
   mock implementation powers the demo.
@@ -54,7 +65,8 @@ How the layers divide the work, from the browser down:
 
 Actions and updates travel separately. An action, such as starting a VM, is a POST that goes down
 the stack to libvirtd. The result comes back as a libvirt event that is streamed to **every** open
-browser, so all users see the same state.
+browser, so all users see the same state. With several instances, the event is also forwarded to
+the others, so it reaches browsers connected to any of them.
 
 ## Editing the diagrams
 

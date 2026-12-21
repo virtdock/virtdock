@@ -20,6 +20,9 @@ Environment=VIRTDOCK_CONFIG=/etc/virtdock/virtdock.yaml VIRTDOCK_DATA_DIR=/var/l
 ExecStart=/usr/bin/virtdock
 Restart=on-failure
 RestartSec=2s
+# On stop, running tasks (migrations, imports) get drainTimeout (default 10m)
+# to finish before they are cancelled; a second stop cancels them at once.
+TimeoutStopSec=11min
 
 # /var/lib/virtdock, owned by the service user, mode 0700.
 StateDirectory=virtdock

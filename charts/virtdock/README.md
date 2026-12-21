@@ -137,7 +137,12 @@ documents everything under `config`.
 | `database.url` | `""` | postgres connection URL, stored in the config Secret |
 | `database.existingSecret` / `database.existingSecretKey` | `""` / `url` | Or a Secret holding the URL |
 | `config.database.history` | 30 days of minutes, 400 of hours | How long metric averages are kept |
-| `persistence.enabled` | `true` | PVC for `/data`; otherwise an `emptyDir` |
+| `replicaCount` | `1` | More than one needs `database.driver: postgres` |
+| `autoscaling.enabled` | `false` | HorizontalPodAutoscaler, `minReplicas` 2 to `maxReplicas` 5 at 70% CPU |
+| `podDisruptionBudget.enabled` | `true` | With several pods, keep `minAvailable` (1) up |
+| `cluster.driver` | `""` | How pods talk: through postgres by default, or `valkey` (`cluster.url` / `cluster.existingSecret`) |
+| `drainTimeout` / `terminationGracePeriodSeconds` | `10m` / `630` | How long running tasks get to finish when a pod stops |
+| `persistence.enabled` | `true` | PVC for `/data` with one pod; otherwise (and with several pods) an `emptyDir` |
 | `persistence.existingClaim` | `""` | Use this PVC instead of creating one |
 | `persistence.size` | `256Mi` | |
 | `persistence.storageClass` | `""` | `-` for `storageClassName: ""` |
@@ -149,13 +154,22 @@ documents everything under `config`.
 
 ## Notes
 
-- **One replica, always**, with `strategy: Recreate`. Node connections, live events, running
-  jobs and consoles live in the server's memory. The state itself is in the database, so with
-  postgres that's no longer the obstacle. See "Several virtdock instances" in docs/database.md.
+- **Replicas need postgres.** With `database.driver: sqlite`, there is one pod, with
+  `strategy: Recreate` and a PVC. With postgres, set `replicaCount` or `autoscaling.enabled`
+  (2 to 5 pods). The pods are then stateless: `/data` is an `emptyDir`, updates roll one pod at
+  a time, a PodDisruptionBudget keeps one up, and the pods spread over Kubernetes nodes. Each
+  virtdock node is polled by one pod, and one pod leads and runs the plugins
+  ([docs/cluster.md](https://github.com/virtdock/virtdock/blob/main/docs/cluster.md)).
+- **Stopping a pod** hands its nodes and the leadership over at once, then gives running tasks
+  `drainTimeout` (10m) to finish. Keep `terminationGracePeriodSeconds` above it.
+- Moving to replicas: first switch the single pod to postgres (`virtdock migrate`, below), then
+  raise the replicas. The chart then stops managing the old PVC. Set `persistence.keep: true`
+  beforehand if you want to keep it.
 - With `database.driver: sqlite`, `/data` holds the database: users and their roles, nodes added
   in the UI, the session signing key, virtdock's SSH key, and the metric history. Without
-  persistence, a restart signs everybody out and forgets all of that. With postgres, `/data` only
-  keeps host keys trusted on first use and plugins.
+  persistence, a restart signs everybody out and forgets all of that. With postgres, everything
+  is in the database, and `/data` only holds copies (host keys, plugin packages) that are made
+  again when missing.
 - Upgrading from a chart version without a database: the state files in `/data` are imported on
   first start. To move to postgres, run `virtdock migrate --from /data/virtdock.db --to <url>` once
   (docs/database.md), then set `database`.
