@@ -120,3 +120,41 @@ paths and baseURL the pod layout needs filled in.
 {{- $_ = set $cfg "ssh" $ssh -}}
 {{- toYaml $cfg -}}
 {{- end }}
+
+{{/*
+"true" when more than one pod may run: several replicas or an autoscaler.
+*/}}
+{{- define "virtdock.multi" -}}
+{{- if or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+"true" when /data is a PersistentVolumeClaim: persistence is on and only one
+pod runs (several pods share everything through postgres instead).
+*/}}
+{{- define "virtdock.persistent" -}}
+{{- if and .Values.persistence.enabled (not (include "virtdock.multi" .)) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Checks of settings that can't work together.
+*/}}
+{{- define "virtdock.validate" -}}
+{{- $driver := .Values.database.driver | default "sqlite" -}}
+{{- if and (eq $driver "postgres") (not (or .Values.database.url .Values.database.existingSecret)) -}}
+{{- fail "database.driver is postgres: set database.url or database.existingSecret" -}}
+{{- end -}}
+{{- if and (include "virtdock.multi" .) (ne $driver "postgres") -}}
+{{- fail "more than one replica (replicaCount > 1 or autoscaling) needs database.driver postgres: sqlite is a file in one pod" -}}
+{{- end -}}
+{{- if and (eq (.Values.cluster.driver | default "") "valkey") (not (or .Values.cluster.url .Values.cluster.existingSecret)) -}}
+{{- fail "cluster.driver is valkey: set cluster.url or cluster.existingSecret" -}}
+{{- end -}}
+{{- if and (include "virtdock.multi" .) .Values.persistence.existingClaim -}}
+{{- fail "persistence.existingClaim is for one replica; with several, /data is an emptyDir" -}}
+{{- end -}}
+{{- end }}

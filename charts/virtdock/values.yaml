@@ -1,9 +1,10 @@
 # Default values for the virtdock chart.
 #
-# One pod, one replica: virtdock keeps node connections, metric history, jobs
-# and open consoles in memory, so a second replica would be a second, separate
-# app. The pod reaches libvirt on your hosts over SSH (or TCP); it needs no
-# access to the Kubernetes API.
+# One replica by default. With database.driver postgres virtdock can run as
+# several stateless replicas (replicaCount or autoscaling below): every pod
+# serves the UI and API, each node is polled by one of them, and one leads
+# (it runs the plugins). See docs/cluster.md. The pods reach libvirt on your
+# hosts over SSH (or TCP); they need no access to the Kubernetes API.
 
 image:
   # Built from the Dockerfile and published for linux/amd64 and linux/arm64 by
@@ -50,8 +51,52 @@ securityContext:
 
 priorityClassName: ""
 
-# Running uploads, downloads and migrations end with the process.
-terminationGracePeriodSeconds: 30
+# Replicas. More than one needs database.driver postgres (sqlite is a file in
+# one pod). Ignored when autoscaling is enabled.
+replicaCount: 1
+
+# A HorizontalPodAutoscaler between minReplicas and maxReplicas (needs
+# database.driver postgres and resources.requests, which it measures against).
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
+  # Unset: memory isn't a target.
+  targetMemoryUtilizationPercentage: ""
+  # The HPA's scaling behavior (autoscaling/v2), e.g. a slower scale-down.
+  behavior: {}
+
+# With more than one replica, a PodDisruptionBudget keeps minAvailable pods
+# up while nodes are drained.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# With more than one replica the pods are spread over Kubernetes nodes
+# (preferred, not required) unless you set your own constraints here.
+topologySpreadConstraints: []
+
+# How the pods talk to each other (docs/cluster.md). Empty driver: through
+# postgres (LISTEN/NOTIFY) when database.driver is postgres. valkey (or
+# Redis) is optional: it takes the messages off the database.
+cluster:
+  driver: ""            # "" | postgres | valkey
+  # valkey://:PASSWORD@valkey.db.svc:6379/0, written to the config Secret.
+  # Prefer existingSecret.
+  url: ""
+  existingSecret: ""
+  existingSecretKey: url
+
+# On stop, running tasks (migrations, imports, uploads to a node) get
+# drainTimeout to finish while the other pods take over; then they are
+# cancelled. The grace period must be longer: drainTimeout plus a little.
+drainTimeout: 10m
+terminationGracePeriodSeconds: 630
+# The pod waits this long after it is told to stop, before it stops taking
+# requests, so the Service has removed it from its endpoints by then (a
+# sleep hook, on Kubernetes 1.30 and later; 0 turns it off).
+preStopSleepSeconds: 5
 
 # virtdock's config file, written to a Secret and mounted at
 # /etc/virtdock/virtdock.yaml. config.example.yaml in the repository documents
@@ -83,8 +128,8 @@ config:
     # No ~/.ssh in the pod; the key and known_hosts come from the ssh Secret.
     useSSHConfig: false
     useAgent: false
-    # Trust a host's key the first time it is seen and record it in
-    # /data/known_hosts. Changed keys are still rejected. Prefer
+    # Trust a host's key the first time it is seen and record it in the
+    # database. Changed keys are still rejected. Prefer
     # ssh.knownHosts below.
     acceptNewHostKeys: false
   auth:
@@ -215,9 +260,10 @@ livenessProbe:
   periodSeconds: 10
   timeoutSeconds: 5
   failureThreshold: 3
+# Not ready while the pod stops: requests go to the others.
 readinessProbe:
   httpGet:
-    path: /api/healthz
+    path: /api/readyz
     port: http
   periodSeconds: 5
   timeoutSeconds: 3
@@ -226,8 +272,9 @@ readinessProbe:
 # /data holds the sqlite database (with database.driver sqlite: users, nodes
 # added in the UI, the session signing key, virtdock's own SSH key, the metric
 # history -- a few MB per node and VM for the default 30 days of minutes), trusted
-# host keys, and installed plugins with their data (a few MB each). With
-# postgres the database keeps the state, and /data only the rest.
+# host keys, and installed plugins (a few MB each). With postgres everything is
+# in the database (plugin packages are downloaded again when missing), so with
+# more than one replica /data is an emptyDir and no PVC is made.
 persistence:
   enabled: true
   # Use an existing PVC instead of creating one.
@@ -235,7 +282,7 @@ persistence:
   # "" uses the cluster's default StorageClass; "-" sets storageClassName: ""
   # to bind to a pre-provisioned volume.
   storageClass: ""
-  # One replica with strategy Recreate, so ReadWriteOnce is enough.
+  # Used by one pod at a time (strategy Recreate), so ReadWriteOnce is enough.
   accessModes:
     - ReadWriteOnce
   size: 256Mi

@@ -1,8 +1,7 @@
 {{- $fullname := include "virtdock.fullname" . -}}
 {{- $hasSSH := include "virtdock.hasSSH" . -}}
-{{- if and (eq (.Values.database.driver | default "sqlite") "postgres") (not (or .Values.database.url .Values.database.existingSecret)) -}}
-{{- fail "database.driver is postgres: set database.url or database.existingSecret" -}}
-{{- end -}}
+{{- include "virtdock.validate" . -}}
+{{- $persistent := include "virtdock.persistent" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,14 +9,22 @@ metadata:
   labels:
     {{- include "virtdock.labels" . | nindent 4 }}
 spec:
-  # Always exactly one: node connections, live events, running jobs and
-  # consoles live in the server's memory. (The state is in the database; with
-  # postgres that's the first step towards replicas, not all of it.)
-  replicas: 1
-  # The old pod has to be gone before the new one starts, so there are never
-  # two and a ReadWriteOnce volume is free to attach.
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
   strategy:
+    {{- if $persistent }}
+    # The old pod has to be gone before the new one starts, so the
+    # ReadWriteOnce volume is free to attach (and sqlite has one writer).
     type: Recreate
+    {{- else }}
+    # Stateless pods sharing postgres: a new one is ready before an old one
+    # stops, and the old one hands its nodes and leadership over.
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    {{- end }}
   selector:
     matchLabels:
       {{- include "virtdock.selectorLabels" . | nindent 6 }}
@@ -69,7 +76,23 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+          {{- if and (gt (int .Values.preStopSleepSeconds) 0) (semverCompare ">=1.30.0-0" .Capabilities.KubeVersion.Version) }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds }}
+          {{- end }}
           env:
+            # The other pods reach this one at its own address (requests for
+            # the leader are forwarded there).
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: VIRTDOCK_ADVERTISE_URL
+              value: "http://$(POD_IP):8080"
+            - name: VIRTDOCK_DRAIN_TIMEOUT
+              value: {{ .Values.drainTimeout | quote }}
             - name: VIRTDOCK_LISTEN
               value: ":8080"
             - name: VIRTDOCK_DATA_DIR
@@ -91,6 +114,23 @@ spec:
                 secretKeyRef:
                   name: {{ include "virtdock.configSecretName" . }}
                   key: database-url
+            {{- end }}
+            {{- with .Values.cluster.driver }}
+            - name: VIRTDOCK_CLUSTER_DRIVER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.cluster.existingSecret }}
+            - name: VIRTDOCK_CLUSTER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.cluster.existingSecret }}
+                  key: {{ .Values.cluster.existingSecretKey | default "url" }}
+            {{- else if .Values.cluster.url }}
+            - name: VIRTDOCK_CLUSTER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "virtdock.configSecretName" . }}
+                  key: cluster-url
             {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -138,7 +178,7 @@ spec:
           secret:
             secretName: {{ include "virtdock.configSecretName" . }}
         - name: data
-          {{- if .Values.persistence.enabled }}
+          {{- if $persistent }}
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim | default $fullname }}
           {{- else }}
@@ -167,4 +207,17 @@ spec:
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml .Values.topologySpreadConstraints | nindent 8 }}
+      {{- else if include "virtdock.multi" . }}
+      # Spread the pods over Kubernetes nodes, when there is room.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "virtdock.selectorLabels" . | nindent 14 }}
       {{- end }}
