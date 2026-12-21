@@ -35,8 +35,12 @@ Admins manage plugins under **Settings → Plugins**:
 - **Logs** shows the plugin backend's recent output; **Restart** restarts it.
 - **Remove** stops the plugin and deletes it, including its data.
 
-Plugins live in `<dataDir>/plugins/`: one directory per installed version,
-plus `<id>/data` for the plugin's own files, which is kept across updates.
+The list of installed plugins is in the database. The packages are unpacked
+in `<dataDir>/plugins/`, one directory per installed version, plus
+`<id>/data` for files a plugin writes, which is kept across updates. A plugin's
+data belongs in the storage API (below), which keeps it in the database. With
+[several virtdock instances](cluster.md), plugins run on the leader, and a new
+leader downloads the packages it is missing.
 
 Config (`config.yaml`):
 
@@ -152,7 +156,7 @@ directory and these environment variables:
 | --- | --- |
 | `VIRTDOCK_PLUGIN_ADDR` | `127.0.0.1:<port>` to listen on |
 | `VIRTDOCK_PLUGIN_SECRET` | Every request from virtdock carries it in `X-Virtdock-Plugin-Secret`; refuse requests without it |
-| `VIRTDOCK_PLUGIN_DATA` | Directory for the plugin's files; kept across updates |
+| `VIRTDOCK_PLUGIN_DATA` | Directory for the plugin's files; kept across updates, but on one machine only. Keep data in the storage API below instead |
 | `VIRTDOCK_PLUGIN_ID`, `VIRTDOCK_PLUGIN_VERSION` | |
 | `VIRTDOCK_API_URL`, `VIRTDOCK_API_TOKEN` | virtdock's API, for `Authorization: Bearer <token>` |
 | `VIRTDOCK_VERSION` | |
@@ -173,11 +177,24 @@ as `/<path>`. Server-sent events and streaming work. The user is in
 yourself before doing anything that needs more than `viewer`.
 
 Calling virtdock: everything in [the API](api.md) works with the token.
-POST requests need the header `X-Requested-With: virtdock`. One endpoint is only for plugins:
+POST, PUT and DELETE requests need the header `X-Requested-With: virtdock`.
+These endpoints are only for plugins:
 
 | | | |
 | --- | --- | --- |
 | POST | `/api/nodes/{id}/exec` `{command, timeoutSeconds}` | Runs a shell command on the node as virtdock's SSH user; returns `{output, error}`. Timeout up to 2 hours. Only SSH and local nodes (`capabilities.exec`) |
+| GET | `/api/plugin-data?prefix=runs/` | The plugin's stored values whose keys start with the prefix: `[{"key": "runs/1", "value": …}]`, sorted by key |
+| GET | `/api/plugin-data/{key}` | One value (JSON), or 404 |
+| PUT | `/api/plugin-data/{key}` | Stores the body, a JSON document of up to 4 MiB |
+| DELETE | `/api/plugin-data/{key}` | |
+
+**The storage API** keeps a plugin's data in virtdock's database, so it is the same on
+every virtdock instance. With [several instances](cluster.md), plugins run on whichever one
+leads, and that can change, so a file in `VIRTDOCK_PLUGIN_DATA` may not be there next time.
+Keys are names like `config` or `runs/2026-12-20-0001`: letters, digits and `. _ : @ -`,
+in parts separated by `/`, up to 200 characters. Each plugin sees only its own keys, and
+they are deleted when the plugin is removed. An older virtdock answers 404 to
+`GET /api/plugin-data`, and a plugin can fall back to files there.
 
 Long tasks: poll `GET /api/jobs` for the job that `migrate` returns.
 

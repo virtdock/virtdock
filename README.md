@@ -63,6 +63,9 @@ docker compose up -d
 
 Open <http://127.0.0.1:8080>. Stop it with `docker compose down`.
 
+To see several virtdock instances share the work (Postgres, a load balancer, and one instance
+stopping), run `make compose-cluster-up` instead: [docs/cluster.md](docs/cluster.md#trying-it-locally).
+
 The demo lets everyone in without signing in, so it listens on `127.0.0.1` only. To add your own
 hosts, add them in the UI (**Nodes → Add node**, e.g. `ssh://virtdock@hv1.lan`): virtdock logs
 in with its own SSH key (shown in that dialog), or with one you put in
@@ -141,6 +144,9 @@ auth:
 - **Database**: SQLite in the data directory by default, nothing to set up; Postgres for a
   shared database. State files from an older virtdock are imported on first start, and
   `virtdock migrate` copies one database to another: [docs/database.md](docs/database.md).
+- **Several instances** (Kubernetes replicas with an autoscaler, or the Linux package on more
+  than one machine) share one Postgres database and split the work; any of them can stop at
+  any time: [docs/cluster.md](docs/cluster.md).
 
 ## Who can do what
 

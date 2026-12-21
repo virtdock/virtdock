@@ -38,8 +38,9 @@ To prepare a new host step by step (OS, libvirt, user, SSH key), see
 - The SSH user can access libvirt: root, or a member of the `libvirt` group.
 - Host keys are verified against `~/.ssh/known_hosts` (or `ssh.knownHostsFiles`) and virtdock's
   own `<dataDir>/known_hosts`. Connect once with `ssh`, or set `ssh.acceptNewHostKeys: true`
-  (trust on first use). Hosts set up with the setup command report their keys, which virtdock
-  records in `<dataDir>/known_hosts`.
+  (trust on first use). Hosts set up with the setup command report their keys. virtdock
+  records the keys it trusts in the database, shared by all instances, and writes them to
+  `<dataDir>/known_hosts`.
 - Auth uses ssh-agent, `~/.ssh/id_*`, `ssh.identityFiles`, and virtdock's own key,
   `<dataDir>/ssh/id_ed25519`, which it creates at its first start (its public key is under
   **Nodes → Add node**). The key is also stored in the [database](database.md), which wins
