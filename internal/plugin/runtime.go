@@ -21,8 +21,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/virtdock/virtdock/internal/cluster"
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/store"
 )
 
 // Headers between virtdock and a plugin's backend.
@@ -93,12 +95,16 @@ type CatalogItem struct {
 	Error       string   `json:"error,omitempty"`
 }
 
+// installed is a plugin as stored in the database (collection plugins).
 type installed struct {
 	ID          string    `json:"id"`
 	Version     string    `json:"version"`
 	Source      string    `json:"source"`
 	Enabled     bool      `json:"enabled"`
 	InstalledAt time.Time `json:"installedAt"`
+	// Manifest is the package's, so instances that don't have the
+	// package (all but the leader) can tell the UI about the plugin.
+	Manifest *PackageManifest `json:"manifest,omitempty"`
 }
 
 type instance struct {
@@ -120,22 +126,47 @@ type latestInfo struct {
 }
 
 // Runtime installs, runs and updates plugins that admins add at runtime.
+//
+// With several virtdock instances, only the leader runs the plugins'
+// backends and has their packages; the API forwards everything about
+// plugins to it (api.leaderOnly). The others know the installed plugins
+// from the database and their state from the leader (topicStatus), so
+// they can tell the browser which plugins there are.
 type Runtime struct {
 	maint   maintenanceCache
 	cfg     *config.Config
 	nodes   *node.Manager
+	db      store.Store
+	cl      *cluster.Cluster
 	version string
 	dir     string
 	gh      *github
 	apiURL  string
+	ready   chan struct{} // closed by Start
 
-	mu      sync.Mutex
-	plugins map[string]*instance
-	tokens  map[string]string // API token -> plugin id
-	latest  map[string]latestInfo
-	busySrc map[string]bool
-	stopped bool
-	remote  remoteCatalog
+	mu       sync.Mutex
+	plugins  map[string]*instance
+	tokens   map[string]string // API token -> plugin id
+	latest   map[string]latestInfo
+	busySrc  map[string]bool
+	stopped  bool
+	leading  bool // this instance runs the backends
+	statuses map[string]pluginState
+	remote   remoteCatalog
+}
+
+// Cluster topics of the plugin runtime.
+const (
+	topicChanged     = "plugins.changed"     // the installed plugins changed: reload them
+	topicStatus      = "plugins.status"      // []pluginState, from the leader
+	topicMaintenance = "plugins.maintenance" // map[node]bool, from the leader
+)
+
+// pluginState is the state of a plugin's backend on the leader.
+type pluginState struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // remoteCatalog caches the list of official plugins read from CatalogURL.
@@ -145,33 +176,76 @@ type remoteCatalog struct {
 	err     string
 }
 
-func NewRuntime(cfg *config.Config, nodes *node.Manager, version string) *Runtime {
-	return &Runtime{
-		cfg: cfg, nodes: nodes, version: version,
+// NewRuntime creates the runtime. The installed plugins are kept in st,
+// and the backends run on the leader of nodes' cluster.
+func NewRuntime(cfg *config.Config, nodes *node.Manager, st store.Store, version string) *Runtime {
+	var cl *cluster.Cluster
+	if nodes != nil {
+		cl = nodes.Cluster()
+	} else { // catalog tests: never started, so nothing is sent
+		cl = cluster.New(cluster.NewMemory(), cluster.Member{}, 0)
+	}
+	r := &Runtime{
+		cfg: cfg, nodes: nodes, db: st, cl: cl, version: version,
 		dir: filepath.Join(cfg.DataDir, "plugins"),
 		gh: &github{api: "https://api.github.com", token: cfg.Plugins.GitHubToken,
 			client: &http.Client{Timeout: 10 * time.Minute}},
+		ready:   make(chan struct{}),
 		plugins: map[string]*instance{}, tokens: map[string]string{},
 		latest: map[string]latestInfo{}, busySrc: map[string]bool{},
+		statuses: map[string]pluginState{},
 	}
+	r.cl.Handle(topicChanged, func(cluster.Message) { go r.reload() })
+	r.cl.Handle(cluster.TopicResync, func(cluster.Message) { go r.reload() })
+	r.cl.Handle(topicStatus, func(m cluster.Message) {
+		var states []pluginState
+		if json.Unmarshal(m.Data, &states) != nil {
+			return
+		}
+		r.mu.Lock()
+		r.statuses = map[string]pluginState{}
+		for _, st := range states {
+			r.statuses[st.ID] = st
+		}
+		r.mu.Unlock()
+		r.nodes.Bus().PublishLocal("plugins", nil)
+	})
+	r.cl.Handle(topicMaintenance, func(m cluster.Message) {
+		var busy map[string]bool
+		if json.Unmarshal(m.Data, &busy) == nil {
+			r.maint.set(busy)
+		}
+	})
+	r.cl.OnLeader(r.lead)
+	return r
 }
 
 // Enabled reports whether runtime plugins are switched on in the config.
 func (r *Runtime) Enabled() bool { return r != nil && !r.cfg.Plugins.Disabled }
 
-// Start loads the installed and dev plugins and starts them. apiURL is the
+// Start loads the installed and dev plugins. Their backends start when
+// this instance leads (lead), at once for a single virtdock. apiURL is the
 // loopback address plugins use to call virtdock's API.
 func (r *Runtime) Start(apiURL string) error {
 	r.apiURL = apiURL
 	if err := os.MkdirAll(filepath.Join(r.dir, ".tmp"), 0o700); err != nil {
 		return err
 	}
-	var list []installed
-	if raw, err := os.ReadFile(r.statePath()); err == nil {
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return fmt.Errorf("plugins: %s: %w", r.statePath(), err)
-		}
-	} else if !os.IsNotExist(err) {
+	if err := r.importState(); err != nil {
+		return err
+	}
+	if err := r.load(); err != nil {
+		return err
+	}
+	close(r.ready)
+	return nil
+}
+
+// load reads the installed plugins from the database, with the dev
+// plugins from the config.
+func (r *Runtime) load() error {
+	list, err := r.readInstalled()
+	if err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -182,30 +256,239 @@ func (r *Runtime) Start(apiURL string) error {
 			slog.Error("dev plugin not loaded", "dir", d, "err", err)
 			continue
 		}
-		in := &instance{installed: installed{ID: m.ID, Version: m.Version, Source: "dev:" + d, Enabled: true}, dev: true, dir: d, man: m}
-		r.plugins[m.ID] = in
-		r.launch(in)
+		r.plugins[m.ID] = &instance{installed: installed{ID: m.ID, Version: m.Version, Source: "dev:" + d, Enabled: true}, dev: true, dir: d, man: m, state: "stopped"}
 		slog.Info("dev plugin loaded", "plugin", m.ID, "version", m.Version, "dir", d)
 	}
 	for _, it := range list {
-		if _, dup := r.plugins[it.ID]; dup {
+		if cur, dup := r.plugins[it.ID]; dup && cur.dev {
 			slog.Warn("installed plugin hidden by a dev plugin with the same id", "plugin", it.ID)
 			continue
 		}
-		dir := r.packageDir(it.ID, it.Version)
-		in := &instance{installed: it, dir: dir}
-		m, err := readManifest(dir)
-		if err != nil {
-			in.state, in.detail = "failed", err.Error()
-			r.plugins[it.ID] = in
-			continue
-		}
-		in.man = m
-		r.plugins[it.ID] = in
-		r.launch(in)
+		r.plugins[it.ID] = r.instanceFor(it)
 	}
-	go r.updateLoop()
 	return nil
+}
+
+// instanceFor makes the runtime's view of a stored plugin. Its package
+// may not be here (yet); lead fetches it.
+func (r *Runtime) instanceFor(it installed) *instance {
+	in := &instance{installed: it, dir: r.packageDir(it.ID, it.Version), state: "stopped"}
+	if it.Manifest != nil {
+		in.man = *it.Manifest
+	} else if m, err := readManifest(in.dir); err == nil {
+		in.man = m
+	}
+	if in.man.ID == "" {
+		in.man.ID, in.man.Name, in.man.Version = it.ID, it.ID, it.Version
+	}
+	return in
+}
+
+// reload takes the installed plugins from the database after another
+// instance changed them. Running backends (on the leader) are kept.
+func (r *Runtime) reload() {
+	<-r.ready
+	list, err := r.readInstalled()
+	if err != nil {
+		slog.Warn("reloading the plugins failed", "err", err)
+		return
+	}
+	r.mu.Lock()
+	seen := map[string]bool{}
+	for _, it := range list {
+		seen[it.ID] = true
+		cur, ok := r.plugins[it.ID]
+		switch {
+		case ok && cur.dev:
+		case ok && cur.proc != nil:
+			cur.installed = it
+		default:
+			r.plugins[it.ID] = r.instanceFor(it)
+		}
+	}
+	for id, in := range r.plugins {
+		if !in.dev && !seen[id] && in.proc == nil {
+			delete(r.plugins, id)
+		}
+	}
+	r.mu.Unlock()
+	r.nodes.Bus().PublishLocal("plugins", nil)
+}
+
+// lead runs the backends while this instance is the leader: it fetches
+// packages it doesn't have, starts the enabled backends, checks for
+// updates and asks the maintenance plugin which nodes it works on.
+func (r *Runtime) lead(ctx context.Context) {
+	select {
+	case <-r.ready:
+	case <-ctx.Done():
+		return
+	}
+	r.mu.Lock()
+	r.leading = true
+	var missing []*instance
+	for _, in := range r.plugins {
+		if !in.dev {
+			if _, err := os.Stat(in.dir); err != nil {
+				missing = append(missing, in)
+			}
+		}
+	}
+	r.mu.Unlock()
+	for _, in := range missing {
+		if err := r.restore(ctx, in); err != nil {
+			slog.Error("plugin package not available", "plugin", in.ID, "version", in.Version, "err", err)
+			r.mu.Lock()
+			in.state, in.detail = "failed", err.Error()
+			r.mu.Unlock()
+		}
+	}
+	r.mu.Lock()
+	for _, in := range r.plugins {
+		if in.state != "failed" {
+			r.launch(in)
+		}
+	}
+	r.mu.Unlock()
+	r.shareStatus()
+
+	updates := time.NewTimer(30 * time.Second)
+	defer updates.Stop()
+	maint := time.NewTicker(30 * time.Second)
+	defer maint.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			r.mu.Lock()
+			r.leading = false
+			var ids []string
+			for id := range r.plugins {
+				ids = append(ids, id)
+			}
+			r.mu.Unlock()
+			for _, id := range ids {
+				r.halt(id)
+			}
+			return
+		case <-updates.C:
+			r.CheckUpdates(ctx)
+			updates.Reset(12 * time.Hour)
+		case <-maint.C:
+			busy := r.askMaintenance()
+			r.maint.set(busy)
+			r.cl.Send(topicMaintenance, busy)
+		}
+	}
+}
+
+// restore fetches the package of a stored plugin, at its version: this
+// instance became leader and hasn't had it before.
+func (r *Runtime) restore(ctx context.Context, in *instance) error {
+	rel, err := r.gh.release(ctx, in.Source, in.Version)
+	if err != nil {
+		return err
+	}
+	m, stage, err := r.unpack(ctx, rel, nil)
+	if err != nil {
+		return err
+	}
+	if m.ID != in.ID || m.Version != in.Version {
+		_ = os.RemoveAll(stage)
+		return fmt.Errorf("the release is %s %s, not %s %s", m.ID, m.Version, in.ID, in.Version)
+	}
+	if err := os.MkdirAll(filepath.Dir(in.dir), 0o750); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(in.dir)
+	if err := os.Rename(stage, in.dir); err != nil {
+		_ = os.RemoveAll(stage)
+		return err
+	}
+	r.mu.Lock()
+	in.man = m
+	r.mu.Unlock()
+	slog.Info("plugin package fetched", "plugin", in.ID, "version", in.Version)
+	return nil
+}
+
+// importState moves the installed list of an older virtdock (state.json
+// in the plugins directory) into the database, once.
+func (r *Runtime) importState() error {
+	raw, err := os.ReadFile(r.statePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var list []installed
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return fmt.Errorf("plugins: %s: %w", r.statePath(), err)
+	}
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	err = r.db.Tx(ctx, store.Plugins, func(tx store.Docs) error {
+		for _, it := range list {
+			if _, err := tx.Get(ctx, store.Plugins, it.ID); err == nil {
+				continue // the database wins
+			}
+			if m, err := readManifest(r.packageDir(it.ID, it.Version)); err == nil {
+				it.Manifest = &m
+			}
+			if err := store.PutJSON(ctx, tx, store.Plugins, it.ID, it); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("plugins: moving %s into the database: %w", r.statePath(), err)
+	}
+	slog.Info("moved the installed plugins into the database", "plugins", len(list))
+	return os.Rename(r.statePath(), r.statePath()+".imported")
+}
+
+func (r *Runtime) readInstalled() ([]installed, error) {
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	list, err := store.ListJSON[installed](ctx, r.db, store.Plugins, func(id string, err error) {
+		slog.Warn("skipping a plugin that doesn't decode", "plugin", id, "err", err)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the installed plugins: %w", err)
+	}
+	return list, nil
+}
+
+// changed tells the other instances that the installed plugins changed,
+// and everyone the backends' states.
+func (r *Runtime) changed() {
+	r.cl.Send(topicChanged, nil)
+	r.shareStatus()
+}
+
+// shareStatus sends the backends' states to the other instances (only
+// the leader knows them).
+func (r *Runtime) shareStatus() {
+	r.mu.Lock()
+	if !r.leading {
+		r.mu.Unlock()
+		return
+	}
+	states := make([]pluginState, 0, len(r.plugins))
+	for _, in := range r.plugins {
+		states = append(states, pluginState{ID: in.ID, State: in.state, Detail: in.detail})
+	}
+	r.mu.Unlock()
+	sort.Slice(states, func(i, j int) bool { return states[i].ID < states[j].ID })
+	r.cl.Send(topicStatus, states)
+}
+
+// isLeading reports whether the backends run here.
+func (r *Runtime) isLeading() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.leading
 }
 
 // Stop stops every plugin process.
@@ -231,24 +514,39 @@ func (r *Runtime) statePath() string                { return filepath.Join(r.dir
 func (r *Runtime) packageDir(id, ver string) string { return filepath.Join(r.dir, id, ver) }
 func (r *Runtime) dataDir(id string) string         { return filepath.Join(r.dir, id, "data") }
 
-// saveLocked writes the installed (non-dev) plugins. Call with r.mu held.
+// saveLocked writes the installed (non-dev) plugins to the database.
+// Call with r.mu held.
 func (r *Runtime) saveLocked() error {
-	var list []installed
+	want := map[string]installed{}
 	for _, in := range r.plugins {
 		if !in.dev {
-			list = append(list, in.installed)
+			it := in.installed
+			m := in.man
+			it.Manifest = &m
+			want[in.ID] = it
 		}
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	raw, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := r.statePath() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.statePath())
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	return r.db.Tx(ctx, store.Plugins, func(tx store.Docs) error {
+		docs, err := tx.List(ctx, store.Plugins)
+		if err != nil {
+			return err
+		}
+		for _, d := range docs {
+			if _, ok := want[d.ID]; !ok {
+				if err := tx.Delete(ctx, store.Plugins, d.ID); err != nil {
+					return err
+				}
+			}
+		}
+		for id, it := range want {
+			if err := store.PutJSON(ctx, tx, store.Plugins, id, it); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func randHex(n int) string {
@@ -261,6 +559,9 @@ func randHex(n int) string {
 // held.
 func (r *Runtime) launch(in *instance) {
 	switch {
+	case !r.leading:
+		in.state, in.detail = "stopped", ""
+		return
 	case !in.Enabled:
 		in.state, in.detail = "disabled", ""
 		return
@@ -302,10 +603,15 @@ func (r *Runtime) launch(in *instance) {
 	p := &process{id: id, cmdPath: cmd, args: in.man.Backend.Args, dir: in.dir, env: env, addr: addr, secret: secret}
 	p.onState = func(state, detail string) {
 		r.mu.Lock()
-		if cur := r.plugins[id]; cur != nil && cur.proc == p {
+		cur := r.plugins[id]
+		mine := cur != nil && cur.proc == p
+		if mine {
 			cur.state, cur.detail = state, detail
 		}
 		r.mu.Unlock()
+		if mine {
+			go r.shareStatus()
+		}
 	}
 	in.proc = p
 	in.state, in.detail = "starting", ""
@@ -381,8 +687,12 @@ func (r *Runtime) Manifests() []Manifest {
 		if !in.Enabled || in.man.ID == "" || in.busy == "removing" {
 			continue
 		}
+		state := in.state
+		if st, ok := r.statuses[in.ID]; ok && !r.leading {
+			state = st.State
+		}
 		m := Manifest{ID: in.ID, Name: in.man.Name, Version: in.man.Version, Description: in.man.Description,
-			Runtime: true, State: in.state, UI: in.man.UI}
+			Runtime: true, State: state, UI: in.man.UI}
 		if in.man.UI != nil {
 			m.Assets = fmt.Sprintf("/api/plugin-assets/%s/%s/", in.ID, in.man.Version)
 		}
@@ -495,20 +805,6 @@ func (r *Runtime) CheckUpdates(ctx context.Context) {
 	wg.Wait()
 }
 
-func (r *Runtime) updateLoop() {
-	time.Sleep(30 * time.Second)
-	for {
-		r.mu.Lock()
-		stopped := r.stopped
-		r.mu.Unlock()
-		if stopped {
-			return
-		}
-		r.CheckUpdates(context.Background())
-		time.Sleep(12 * time.Hour)
-	}
-}
-
 // fetch downloads and unpacks the latest release of source into a staging
 // directory and returns its manifest. The caller moves or removes dir.
 func (r *Runtime) fetch(ctx context.Context, source string, c *node.JobCtl) (PackageManifest, string, error) {
@@ -516,7 +812,13 @@ func (r *Runtime) fetch(ctx context.Context, source string, c *node.JobCtl) (Pac
 	if err != nil {
 		return PackageManifest{}, "", err
 	}
-	file, err := r.gh.download(ctx, *rel, filepath.Join(r.dir, ".tmp"), c.Progress)
+	return r.unpack(ctx, *rel, c.Progress)
+}
+
+// unpack downloads a release's package, checks it and unpacks it into a
+// staging directory; the caller moves or removes it.
+func (r *Runtime) unpack(ctx context.Context, rel Release, progress func(done, total int64)) (PackageManifest, string, error) {
+	file, err := r.gh.download(ctx, rel, filepath.Join(r.dir, ".tmp"), progress)
 	if err != nil {
 		return PackageManifest{}, "", err
 	}
@@ -566,7 +868,7 @@ func (r *Runtime) Install(source string, user node.JobUser) (node.Job, error) {
 	r.busySrc[src] = true
 	r.mu.Unlock()
 
-	return r.nodes.RunJob("plugin-install", "Install plugin "+strings.TrimPrefix(src, "github.com/"), user, "", func(ctx context.Context, c *node.JobCtl) error {
+	job, err := r.nodes.RunJob("plugin-install", "Install plugin "+strings.TrimPrefix(src, "github.com/"), user, "", func(ctx context.Context, c *node.JobCtl) error {
 		defer func() { r.mu.Lock(); delete(r.busySrc, src); r.mu.Unlock() }()
 		m, stage, err := r.fetch(ctx, src, c)
 		if err != nil {
@@ -594,10 +896,17 @@ func (r *Runtime) Install(source string, user node.JobUser) (node.Job, error) {
 		err = r.saveLocked()
 		r.launch(in)
 		r.mu.Unlock()
+		r.changed()
 		c.SetResult(m.ID)
 		slog.Info("plugin installed", "plugin", m.ID, "version", m.Version, "source", src, "by", user.Name)
 		return err
-	}), nil
+	})
+	if err != nil {
+		r.mu.Lock()
+		delete(r.busySrc, src)
+		r.mu.Unlock()
+	}
+	return job, err
 }
 
 // claim marks ids busy with op, or fails if one is unknown, a dev plugin
@@ -644,10 +953,15 @@ func (r *Runtime) Update(ids []string, user node.JobUser) ([]node.Job, error) {
 		r.mu.Lock()
 		src, name := r.plugins[id].Source, r.plugins[id].man.Name
 		r.mu.Unlock()
-		jobs = append(jobs, r.nodes.RunJob("plugin-update", "Update plugin "+name, user, "", func(ctx context.Context, c *node.JobCtl) error {
+		j, err := r.nodes.RunJob("plugin-update", "Update plugin "+name, user, "", func(ctx context.Context, c *node.JobCtl) error {
 			defer r.release(id)
 			return r.update(ctx, id, src, c, user)
-		}))
+		})
+		if err != nil {
+			r.release(id)
+			return jobs, err
+		}
+		jobs = append(jobs, j)
 	}
 	return jobs, nil
 }
@@ -686,6 +1000,7 @@ func (r *Runtime) update(ctx context.Context, id, src string, c *node.JobCtl, us
 	err = r.saveLocked()
 	r.launch(in)
 	r.mu.Unlock()
+	r.changed()
 	if oldDir != dst {
 		_ = os.RemoveAll(oldDir)
 	}
@@ -713,12 +1028,35 @@ func (r *Runtime) Remove(ids []string, user node.JobUser) error {
 		if rerr := os.RemoveAll(filepath.Join(r.dir, id)); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
+		if derr := r.deleteData(id); derr != nil {
+			err = errors.Join(err, derr)
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 		}
 		slog.Info("plugin removed", "plugin", id, "by", user.Name)
 	}
+	r.changed()
 	return errors.Join(errs...)
+}
+
+// deleteData removes what the plugin kept through the storage API.
+func (r *Runtime) deleteData(id string) error {
+	ctx, cancel := store.Ctx()
+	defer cancel()
+	coll := DataCollection(id)
+	docs, err := r.db.List(ctx, coll)
+	if err != nil {
+		return err
+	}
+	return r.db.Tx(ctx, coll, func(tx store.Docs) error {
+		for _, d := range docs {
+			if err := tx.Delete(ctx, coll, d.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // SetEnabled starts or stops plugins and remembers the choice.
@@ -751,8 +1089,10 @@ func (r *Runtime) SetEnabled(ids []string, on bool) error {
 		r.mu.Unlock()
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.saveLocked()
+	err := r.saveLocked()
+	r.mu.Unlock()
+	r.changed()
+	return err
 }
 
 // Restart restarts a plugin's backend.
@@ -767,6 +1107,7 @@ func (r *Runtime) Restart(id string) error {
 	r.mu.Lock()
 	r.launch(in)
 	r.mu.Unlock()
+	r.shareStatus()
 	return nil
 }
 

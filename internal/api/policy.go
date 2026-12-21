@@ -21,6 +21,8 @@ import (
 // that are volumes in a storage pool (checkHostPaths), not arbitrary host
 // files or devices.
 var adminRoutes = map[string]bool{
+	// The instances, their addresses and who owns which node.
+	"GET /api/cluster": true,
 	// Nodes: adding one makes virtdock connect wherever it is told.
 	"POST /api/nodes":            true,
 	"DELETE /api/nodes/{id}":     true,
@@ -97,7 +99,7 @@ func authorize(mux *http.ServeMux) http.Handler {
 		_, pattern := mux.Handler(r)
 		path := r.URL.Path
 		if !strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/api/auth/") ||
-			strings.HasPrefix(path, "/api/users") || path == "/api/healthz" || pattern == "/api/" || isNodeSetupPublic(path) {
+			strings.HasPrefix(path, "/api/users") || path == "/api/healthz" || path == "/api/readyz" || pattern == "/api/" || isNodeSetupPublic(path) {
 			mux.ServeHTTP(w, r)
 			return
 		}

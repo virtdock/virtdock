@@ -11,10 +11,19 @@ import (
 	"github.com/virtdock/virtdock/internal/auth"
 	"github.com/virtdock/virtdock/internal/node"
 	"github.com/virtdock/virtdock/internal/plugin"
+	"github.com/virtdock/virtdock/internal/store"
+	"github.com/virtdock/virtdock/internal/transport"
 )
 
 // Option configures the API server.
 type Option func(*Server)
+
+// WithHostKeys shares the host keys of nodes that set themselves up
+// (nodesetup.go) with every instance.
+func WithHostKeys(hk *transport.HostKeys) Option { return func(s *Server) { s.hostKeys = hk } }
+
+// WithDatabase gives runtime plugins their data store (plugindata.go).
+func WithDatabase(st store.Store) Option { return func(s *Server) { s.db = st } }
 
 // WithPlugins enables runtime plugins: managing them, proxying to their
 // backends, and serving their UI files.
@@ -60,19 +69,19 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 			h(w, r)
 		}
 	}
-	mux.HandleFunc("GET /api/plugins/installed", withRT(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/plugins/installed", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.rt.List())
-	}))
-	mux.HandleFunc("GET /api/plugins/catalog", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("GET /api/plugins/catalog", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.rt.Catalog(r.Context()))
-	}))
-	mux.HandleFunc("POST /api/plugins/check", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/plugins/check", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		s.rt.CheckUpdates(ctx)
 		writeJSON(w, http.StatusOK, s.rt.List())
-	}))
-	mux.HandleFunc("POST /api/plugins/install", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/plugins/install", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Source string `json:"source"`
 		}
@@ -86,8 +95,8 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 		}
 		s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: installing plugin %s", userName(r), req.Source))
 		writeJSON(w, http.StatusAccepted, job)
-	}))
-	mux.HandleFunc("POST /api/plugins/update", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/plugins/update", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		var req idsRequest
 		if !decode(w, r, &req) {
 			return
@@ -99,8 +108,8 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 		}
 		s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: updating plugins %s", userName(r), strings.Join(req.IDs, ", ")))
 		writeJSON(w, http.StatusAccepted, jobs)
-	}))
-	mux.HandleFunc("POST /api/plugins/remove", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/plugins/remove", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		var req idsRequest
 		if !decode(w, r, &req) {
 			return
@@ -112,8 +121,8 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 		s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: removed plugins %s", userName(r), strings.Join(req.IDs, ", ")))
 		s.bus.Publish("plugins", nil)
 		w.WriteHeader(http.StatusNoContent)
-	}))
-	mux.HandleFunc("POST /api/plugins/enable", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/plugins/enable", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		var req idsRequest
 		if !decode(w, r, &req) {
 			return
@@ -129,27 +138,27 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 		s.bus.Log("info", "", "virtdock", fmt.Sprintf("%s: %s plugins %s", userName(r), verb, strings.Join(req.IDs, ", ")))
 		s.bus.Publish("plugins", nil)
 		w.WriteHeader(http.StatusNoContent)
-	}))
-	mux.HandleFunc("POST /api/plugins/installed/{id}/restart", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("POST /api/plugins/installed/{id}/restart", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		if err := s.rt.Restart(r.PathValue("id")); err != nil {
 			writeError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)
-	}))
-	mux.HandleFunc("GET /api/plugins/installed/{id}/logs", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("GET /api/plugins/installed/{id}/logs", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		lines, err := s.rt.Logs(r.PathValue("id"))
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, lines)
-	}))
-	mux.HandleFunc("GET /api/plugin-assets/{id}/{version}/{file...}", withRT(func(w http.ResponseWriter, r *http.Request) {
+	})))
+	mux.HandleFunc("GET /api/plugin-assets/{id}/{version}/{file...}", s.leaderOnly(withRT(func(w http.ResponseWriter, r *http.Request) {
 		s.rt.ServeAsset(w, r, r.PathValue("id"), r.PathValue("version"), r.PathValue("file"))
-	}))
+	})))
 	// Everything else under a runtime plugin's prefix goes to its backend.
-	mux.HandleFunc("/api/plugins/{id}/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/plugins/{id}/", s.leaderOnly(func(w http.ResponseWriter, r *http.Request) {
 		u := auth.UserFrom(r.Context())
 		var pu plugin.ProxyUser
 		if u != nil {
@@ -158,7 +167,7 @@ func (s *Server) pluginRoutes(mux *http.ServeMux) {
 		if !s.rt.Enabled() || !s.rt.ServeProxy(w, r, r.PathValue("id"), pu) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no plugin " + r.PathValue("id")})
 		}
-	})
+	}))
 
 	// Commands on a node, for plugins only: they already run with virtdock's
 	// SSH access, but users don't get a command endpoint (admins have the

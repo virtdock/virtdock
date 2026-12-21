@@ -22,13 +22,19 @@ type pendingCheck struct {
 // ConfigChanged notes that a VM's saved definition may have changed, so the
 // next poll compares it with the running VM again, and polls right away.
 func (n *Node) ConfigChanged(domain string) {
+	n.markRecheck(domain)
+	n.pollNow()
+	n.signal(nodeSignal{Kind: "recheck", VM: domain})
+}
+
+// markRecheck makes the next poll compare the domain's definitions.
+func (n *Node) markRecheck(domain string) {
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	if n.recheck == nil {
 		n.recheck = map[string]bool{}
 	}
 	n.recheck[domain] = true
-	n.mu.Unlock()
-	n.Refresh()
 }
 
 func liveState(s string) bool {

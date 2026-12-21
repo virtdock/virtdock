@@ -394,5 +394,5 @@ func (m *Manager) Download(nodeID, pool, rawURL, name string, user JobUser, allo
 		c.Progress(imp.Bytes, imp.Bytes)
 		c.SetResult(imp.Path)
 		return nil
-	}), nil
+	})
 }

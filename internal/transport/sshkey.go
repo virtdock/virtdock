@@ -152,6 +152,11 @@ func TrustHostKeys(opts SSHOptions, host, port string, keys []string) (int, erro
 	if len(lines) == 0 {
 		return 0, errors.New("no host keys")
 	}
+	if opts.HostKeys != nil {
+		ctx, cancel := store.Ctx()
+		defer cancel()
+		return opts.HostKeys.Add(ctx, lines)
+	}
 	old, _ := os.ReadFile(file) // #nosec G304 -- virtdock's own known_hosts
 	var add []string
 	for _, l := range lines {

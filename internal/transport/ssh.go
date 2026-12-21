@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/virtdock/virtdock/internal/config"
+	"github.com/virtdock/virtdock/internal/store"
 )
 
 // SSHOptions are the global SSH settings plus node specific overrides.
@@ -30,6 +31,9 @@ type SSHOptions struct {
 	config.SSHConfig
 	DataDir      string
 	IdentityFile string // node specific key
+	// HostKeys is where host keys virtdock trusts itself go, shared by
+	// every instance; nil: only known_hosts in DataDir.
+	HostKeys *HostKeys
 }
 
 type sshTransport struct {
@@ -329,16 +333,14 @@ func (t *sshTransport) hostKeyCallback(addr string) (ssh.HostKeyCallback, []stri
 				host, key.Type(), ssh.FingerprintSHA256(key))
 		}
 		slog.Warn("trusting new host key", "host", host, "fingerprint", ssh.FingerprintSHA256(key))
-		if err := os.MkdirAll(filepath.Dir(t.tofuFile()), 0o700); err != nil {
+		line := knownhosts.Line([]string{knownhosts.Normalize(host)}, key)
+		if t.opts.HostKeys != nil {
+			ctx, cancel := store.Ctx()
+			defer cancel()
+			_, err := t.opts.HostKeys.Add(ctx, []string{line})
 			return err
 		}
-		f, err := os.OpenFile(t.tofuFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = fmt.Fprintln(f, knownhosts.Line([]string{knownhosts.Normalize(host)}, key))
-		return err
+		return appendLines(t.tofuFile(), []string{line})
 	}
 	return wrapped, algos, nil
 }

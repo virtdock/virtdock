@@ -37,7 +37,11 @@ const (
 	Notifications = "notifications"   // the bell
 	Cursors       = "journal_cursors" // per node: journal position read up to
 	Secrets       = "secrets"         // session key, virtdock's SSH key
-	Meta          = "meta"            // bookkeeping, e.g. the legacy import
+	HostKeys      = "host_keys"       // known_hosts lines virtdock trusted itself
+	Plugins       = "plugins"         // runtime plugins: installed version, enabled
+	// Each runtime plugin's own data (the storage API) is in a collection
+	// of its own, plugin_data/<id>; see plugin.DataCollection.
+	Meta = "meta" // bookkeeping, e.g. the legacy import
 )
 
 // Doc is one stored document.

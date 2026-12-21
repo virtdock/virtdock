@@ -30,12 +30,13 @@ func TestDescribeMigration(t *testing.T) {
 	}
 }
 
-// waitSaved waits until the task history in the database has the job.
+// waitSaved waits until the task history in the database has the job,
+// finished.
 func waitSaved(t *testing.T, m *Manager, id string) {
 	t.Helper()
 	waitFor(t, "job "+id+" to be saved", 5*time.Second, func() bool {
-		_, err := m.db.Get(context.Background(), store.Jobs, id)
-		return err == nil
+		r, err := store.GetJSON[jobRecord](context.Background(), m.db, store.Jobs, id)
+		return err == nil && r.Status != "running"
 	})
 }
 
@@ -49,8 +50,15 @@ func TestJobHistoryPersists(t *testing.T) {
 	if err := m.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	j := m.RunJob("test", "Quick job", JobUser{Name: "alice"}, "", func(context.Context, *JobCtl) error { return nil })
-	waitSaved(t, m, j.ID)
+	j, err := m.RunJob("test", "Quick job", JobUser{Name: "alice"}, "", func(context.Context, *JobCtl) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the job to finish", 5*time.Second, func() bool { return m.Jobs()[0].Status == "done" })
+	waitFor(t, "the finished job to be saved", 5*time.Second, func() bool {
+		r, err := store.GetJSON[jobRecord](ctx, db, store.Jobs, j.ID)
+		return err == nil && r.Status == "done"
+	})
 
 	// A job recorded as running (an older virtdock saved those).
 	running := Job{ID: "job-7", Kind: "migrate", Title: "Migrate x", Status: "running", Started: time.Now()}
@@ -69,8 +77,11 @@ func TestJobHistoryPersists(t *testing.T) {
 	if jobs[0].Status != "failed" || !strings.Contains(jobs[0].Error, "interrupted") {
 		t.Errorf("running job after restart: %+v", jobs[0])
 	}
-	next := m2.RunJob("test", "Next", JobUser{}, "", func(context.Context, *JobCtl) error { return nil })
-	if next.ID != "job-8" {
+	next, err := m2.RunJob("test", "Next", JobUser{}, "", func(context.Context, *JobCtl) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == j.ID || next.ID == running.ID || !strings.HasPrefix(next.ID, "job-") {
 		t.Errorf("new job id %s collides with the history", next.ID)
 	}
 	waitSaved(t, m2, next.ID)
@@ -81,7 +92,7 @@ func TestJobHistoryKeepsTheNewest(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	m := NewManager(cfg, events.New(10), storetest.New(t))
 	for i := range maxJobs + 5 {
-		m.saveJob(Job{ID: fmt.Sprintf("job-%d", i+1), Status: "done"})
+		m.saveJob(jobRecord{Job: Job{ID: fmt.Sprintf("job-%d", i+1), Status: "done"}}, true)
 	}
 	docs, err := m.db.List(context.Background(), store.Jobs)
 	if err != nil {

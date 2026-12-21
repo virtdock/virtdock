@@ -23,6 +23,7 @@ import (
 	"github.com/virtdock/virtdock/internal/config"
 	"github.com/virtdock/virtdock/internal/events"
 	"github.com/virtdock/virtdock/internal/node"
+	"github.com/virtdock/virtdock/internal/store"
 	"github.com/virtdock/virtdock/internal/store/storetest"
 )
 
@@ -249,11 +250,12 @@ func TestInstallProxyUpdateRemove(t *testing.T) {
 	cfg.Plugins.AllowedSources = []string{"github.com/virtdock/*"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mgr := node.NewManager(cfg, events.New(100), storetest.New(t))
+	db := storetest.New(t)
+	mgr := node.NewManager(cfg, events.New(100), db)
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rt := NewRuntime(cfg, mgr, "dev")
+	rt := NewRuntime(cfg, mgr, db, "dev")
 	rt.gh.api = gh.srv.URL
 	if err := rt.Start("http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
@@ -329,9 +331,9 @@ func TestInstallProxyUpdateRemove(t *testing.T) {
 	}
 
 	// The installed list survives a restart.
-	raw, _ := os.ReadFile(filepath.Join(cfg.DataDir, "plugins", "state.json"))
-	if !strings.Contains(string(raw), `"version": "1.1.0"`) {
-		t.Fatalf("state not saved: %s", raw)
+	saved, err := store.GetJSON[installed](ctx, db, store.Plugins, "demo")
+	if err != nil || saved.Version != "1.1.0" || saved.Manifest == nil || saved.Manifest.Version != "1.1.0" {
+		t.Fatalf("state not saved: %+v, %v", saved, err)
 	}
 
 	if err := rt.Remove([]string{"demo"}, user); err != nil {
@@ -353,11 +355,12 @@ func TestChecksumMismatchIsRefused(t *testing.T) {
 	cfg.DataDir = t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mgr := node.NewManager(cfg, events.New(100), storetest.New(t))
+	db := storetest.New(t)
+	mgr := node.NewManager(cfg, events.New(100), db)
 	if err := mgr.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rt := NewRuntime(cfg, mgr, "dev")
+	rt := NewRuntime(cfg, mgr, db, "dev")
 	rt.gh.api = gh.srv.URL
 	if err := rt.Start("http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)

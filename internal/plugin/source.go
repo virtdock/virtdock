@@ -102,8 +102,25 @@ func (g *github) get(ctx context.Context, url, accept string) (*http.Response, e
 // latest finds the newest release of source with a package for this
 // platform.
 func (g *github) latest(ctx context.Context, source string) (Release, error) {
+	return g.releaseAt(ctx, source, "latest")
+}
+
+// release finds the release of source with this version (tagged
+// v<version> or <version>).
+func (g *github) release(ctx context.Context, source, version string) (Release, error) {
+	r, err := g.releaseAt(ctx, source, "tags/v"+version)
+	if err != nil {
+		if r2, err2 := g.releaseAt(ctx, source, "tags/"+version); err2 == nil {
+			return r2, nil
+		}
+	}
+	return r, err
+}
+
+// releaseAt reads a release of source: "latest" or "tags/<tag>".
+func (g *github) releaseAt(ctx context.Context, source, which string) (Release, error) {
 	repo := strings.TrimPrefix(source, "github.com/")
-	resp, err := g.get(ctx, g.api+"/repos/"+repo+"/releases/latest", "application/vnd.github+json")
+	resp, err := g.get(ctx, g.api+"/repos/"+repo+"/releases/"+which, "application/vnd.github+json")
 	if err != nil {
 		return Release{}, fmt.Errorf("%s: %w", source, err)
 	}
@@ -132,7 +149,7 @@ func (g *github) latest(ctx context.Context, source string) (Release, error) {
 		}
 	}
 	if !versionRe.MatchString(r.Version) {
-		return Release{}, fmt.Errorf("%s: latest release %q isn't a version number", source, rel.TagName)
+		return Release{}, fmt.Errorf("%s: release %q isn't a version number", source, rel.TagName)
 	}
 	if r.assetURL == "" {
 		return Release{}, fmt.Errorf("%s %s has no package for %s/%s (an asset ending in %s)", source, r.Version, runtime.GOOS, runtime.GOARCH, suffix)

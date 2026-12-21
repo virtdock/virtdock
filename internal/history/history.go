@@ -31,6 +31,9 @@ type Recorder struct {
 	q       chan []store.Sample
 	dropped int
 	done    chan struct{}
+	// pruneIf, when set, says whether this instance deletes old averages
+	// (only the cluster's leader does; see PruneIf).
+	pruneIf func() bool
 }
 
 type bucket struct {
@@ -49,6 +52,11 @@ func New(st store.Store, minutes, hours time.Duration) *Recorder {
 		done: make(chan struct{}),
 	}
 }
+
+// PruneIf makes the recorder delete averages past their retention only
+// while f returns true, so several instances sharing a database don't all
+// do it. Call before Run.
+func (r *Recorder) PruneIf(f func() bool) { r.pruneIf = f }
 
 // NodeSeries and VMSeries name the series of a node and of a VM. A VM's
 // series is by UUID, so its history follows it when it migrates.
@@ -215,6 +223,9 @@ func merge(series string, res time.Duration, t int64, in []store.Sample) store.S
 }
 
 func (r *Recorder) prune(ctx context.Context) {
+	if r.pruneIf != nil && !r.pruneIf() {
+		return
+	}
 	now := r.now()
 	for _, p := range []struct {
 		res  time.Duration

@@ -135,7 +135,9 @@ func (m *Manager) SetMaintenanceCheck(f func(node string) bool) {
 // were shown why, so the same error in the node's journal isn't reported
 // again.
 func (m *Manager) RecordFailedAction(node, what string) {
-	m.hooks.recordFailed(node, what, time.Now())
+	now := time.Now()
+	m.hooks.recordFailed(node, what, now)
+	m.cl.Send(topicFailed, failedNote{Node: node, What: what, At: now}) // the owner reads the journal
 }
 
 // notifyBackground reports a problem from work nobody is watching (after a
@@ -253,8 +255,14 @@ func (n *Node) readJournal(ctx context.Context) {
 	}
 }
 
-// expectDowntime marks the node as going away on purpose for a while.
+// expectDowntime marks the node as going away on purpose for a while,
+// here and on its owner.
 func (n *Node) expectDowntime(d time.Duration) {
+	n.setPlannedDowntime(d)
+	n.signal(nodeSignal{Kind: "downtime", For: d})
+}
+
+func (n *Node) setPlannedDowntime(d time.Duration) {
 	n.mu.Lock()
 	n.plannedUntil = time.Now().Add(d)
 	n.mu.Unlock()

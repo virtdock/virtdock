@@ -37,6 +37,20 @@ dataDir: ~/.local/share/virtdock
 #     hours: 9600h                   # one-hour averages, 400 days
 #     # disabled: true
 
+# Several virtdock instances (docs/cluster.md): all of them serve the UI and
+# share the work; each node is polled by one, and one leads (it runs the
+# plugins). They need postgres as the database. Nothing to set for one
+# virtdock.
+# cluster:
+#   driver: postgres     # local | postgres | valkey; default: from url, else postgres with a postgres database, else local
+#   url: valkey://:${VALKEY_PASSWORD}@valkey.lan:6379/0   # for driver valkey
+#   advertiseURL: http://10.0.0.5:8080   # where the others reach this one; default http://<hostname>:<listen port>
+#   tlsSkipVerify: false # forwarding to another instance's self-signed HTTPS
+
+# When virtdock is stopped, running tasks (migrations, imports…) get this long
+# to finish before they are cancelled. A second stop signal cancels them at once.
+# drainTimeout: 10m
+
 # External URL (used to build OAuth callback URLs). Derived from the request if empty.
 # baseURL: https://virtdock.example.com
 

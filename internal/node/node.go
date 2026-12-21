@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/virtdock/virtdock/internal/config"
@@ -125,6 +126,13 @@ type Node struct {
 	unreachID     string    // the "can't reach" notification of this outage
 	unreachMsg    string
 	boot          bootRetry // VMs and pools to start after a failed autostart
+
+	// Ownership (cluster.go): the owner polls, the other instances mirror
+	// what it sends them.
+	owner       atomic.Bool
+	roleChanged chan struct{}
+	peers       peers
+	sharedT     int64 // newest sample sent to the mirrors (unix ms)
 }
 
 type sample struct {
@@ -134,7 +142,7 @@ type sample struct {
 	haveProc bool
 }
 
-func newNode(nc config.NodeConfig, source string, cfg *config.Config, bus *events.Bus) (*Node, error) {
+func newNode(nc config.NodeConfig, source string, cfg *config.Config, bus *events.Bus, hk *transport.HostKeys) (*Node, error) {
 	spec, err := transport.ParseURI(nc.URI)
 	if err != nil {
 		return nil, err
@@ -145,7 +153,7 @@ func newNode(nc config.NodeConfig, source string, cfg *config.Config, bus *event
 	var t transport.Transport
 	switch spec.Kind {
 	case "ssh":
-		t = transport.NewSSH(spec, transport.SSHOptions{SSHConfig: cfg.SSH, DataDir: cfg.DataDir, IdentityFile: nc.IdentityFile})
+		t = transport.NewSSH(spec, transport.SSHOptions{SSHConfig: cfg.SSH, DataDir: cfg.DataDir, IdentityFile: nc.IdentityFile, HostKeys: hk})
 	case "local":
 		t = transport.NewLocal(spec)
 	case "tcp":
@@ -157,7 +165,7 @@ func newNode(nc config.NodeConfig, source string, cfg *config.Config, bus *event
 		cfg: nc, source: source, t: t, bus: bus,
 		poll: cfg.PollInterval.Duration, histN: cfg.HistorySize,
 		status: StatusConnecting, since: time.Now(),
-		refresh: make(chan struct{}, 1),
+		refresh: make(chan struct{}, 1), roleChanged: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -251,8 +259,15 @@ func (n *Node) DomainAction(ctx context.Context, name, action string) error {
 	return nil
 }
 
-// Refresh triggers an immediate poll.
+// Refresh triggers an immediate poll, by whichever instance owns the
+// node. Here it also reconnects at once if the connection is down.
 func (n *Node) Refresh() {
+	n.pollNow()
+	n.signal(nodeSignal{Kind: "refresh"})
+}
+
+// pollNow wakes this instance's loop for the node.
+func (n *Node) pollNow() {
 	select {
 	case n.refresh <- struct{}{}:
 	default:
@@ -280,7 +295,8 @@ func (n *Node) setStatus(s Status, err error) {
 	case StatusError:
 		n.bus.Log("error", n.cfg.ID, "virtdock", fmt.Sprintf("%s: %s", n.Name(), msg))
 	}
-	n.bus.Publish("node", n.Summary())
+	n.bus.PublishLocal("node", n.Summary())
+	n.share(false)
 }
 
 func (n *Node) run(ctx context.Context) {
@@ -294,14 +310,21 @@ func (n *Node) run(ctx context.Context) {
 			backoff = 2 * time.Second
 			err = errors.New("connection lost")
 		}
-		slog.Warn("node disconnected", "node", n.cfg.ID, "err", err, "retry", backoff)
-		n.setStatus(StatusError, err)
-		n.checkUnreachable(time.Now(), err)
+		if n.isOwner() {
+			slog.Warn("node disconnected", "node", n.cfg.ID, "err", err, "retry", backoff)
+			n.setStatus(StatusError, err)
+			n.checkUnreachable(time.Now(), err)
+		} else {
+			// What users see is the owner's view; this instance only
+			// can't act on the node until it's back.
+			slog.Info("node disconnected", "node", n.cfg.ID, "err", err, "retry", backoff)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
 		case <-n.refresh: // manual reconnect
+		case <-n.roleChanged:
 		}
 		backoff = min(backoff*2, time.Minute)
 	}
@@ -332,7 +355,31 @@ func (n *Node) session(ctx context.Context) error {
 	n.drv, n.info, n.prev = drv, &info, nil
 	n.mu.Unlock()
 
-	if evs, err := drv.Events(sctx); err == nil {
+	// One connection, used as owner or mirror as the role changes.
+	for {
+		var err error
+		if n.isOwner() {
+			err = n.own(sctx, drv)
+		} else {
+			err = n.mirror(sctx, drv)
+		}
+		if err != nil || ctx.Err() != nil {
+			return err
+		}
+	}
+}
+
+// own polls the node, follows its events and journal, and tells the
+// other instances what it sees, until the connection fails (error) or
+// this instance stops owning the node (nil).
+func (n *Node) own(ctx context.Context, drv hv.Driver) error {
+	ctx, cancel := context.WithCancel(ctx) // ends the event stream and the journal watcher
+	defer cancel()
+	n.mu.Lock()
+	n.prev, n.vmPrev = nil, nil // counters from an earlier turn as owner are stale
+	n.mu.Unlock()
+
+	if evs, err := drv.Events(ctx); err == nil {
 		go func() {
 			for ev := range evs {
 				n.bus.Log("info", n.cfg.ID, "libvirt", fmt.Sprintf("VM %s %s", ev.Domain, ev.Type))
@@ -346,12 +393,13 @@ func (n *Node) session(ctx context.Context) error {
 		slog.Warn("lifecycle events unavailable", "node", n.cfg.ID, "err", err)
 	}
 
-	if err := n.pollOnce(sctx, drv); err != nil {
+	if err := n.pollOnce(ctx, drv); err != nil {
 		return err
 	}
 	n.setStatus(StatusOnline, nil)
 	n.reachable(time.Now())
-	go n.watchJournal(sctx)
+	n.share(true) // a new owner: the mirrors get the whole picture
+	go n.watchJournal(ctx)
 
 	tk := time.NewTicker(n.poll)
 	defer tk.Stop()
@@ -361,13 +409,37 @@ func (n *Node) session(ctx context.Context) error {
 			return nil
 		case <-drv.Disconnected():
 			return errors.New("libvirt connection closed")
+		case <-n.roleChanged:
+			if !n.isOwner() {
+				return nil
+			}
 		case <-tk.C:
 		case <-n.refresh:
 		}
-		if err := n.pollOnce(sctx, drv); err != nil {
+		if err := n.pollOnce(ctx, drv); err != nil {
 			return err
 		}
-		n.bus.Publish("node", n.Summary())
+		n.bus.PublishLocal("node", n.Summary())
+		n.share(false)
+	}
+}
+
+// mirror keeps the connection for users' actions while another instance
+// polls, until the connection fails (error) or this instance becomes the
+// owner (nil).
+func (n *Node) mirror(ctx context.Context, drv hv.Driver) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-drv.Disconnected():
+			return errors.New("libvirt connection closed")
+		case <-n.roleChanged:
+			if n.isOwner() {
+				return nil
+			}
+		case <-n.refresh: // the owner polls
+		}
 	}
 }
 

@@ -373,7 +373,7 @@ func (s *Server) enrollNode(w http.ResponseWriter, r *http.Request) {
 	if req.Port != 0 && req.Port != 22 {
 		port = fmt.Sprint(req.Port)
 	}
-	opts := transport.SSHOptions{SSHConfig: s.cfg.SSH, DataDir: s.cfg.DataDir}
+	opts := transport.SSHOptions{SSHConfig: s.cfg.SSH, DataDir: s.cfg.DataDir, HostKeys: s.hostKeys}
 	if _, err := transport.TrustHostKeys(opts, addr, port, req.HostKeys); err != nil {
 		writeError(w, err)
 		return

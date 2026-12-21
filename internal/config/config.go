@@ -5,6 +5,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +42,13 @@ type Config struct {
 	// Database is where state (users, nodes added in the UI, tasks,
 	// notifications…) and the metric history are kept.
 	Database DatabaseConfig `yaml:"database"`
+	// Cluster lets several virtdock instances share the work (replicas
+	// behind a load balancer). See docs/cluster.md.
+	Cluster ClusterConfig `yaml:"cluster"`
+	// DrainTimeout is how long running tasks (migrations, imports…) get
+	// to finish when virtdock is stopped, before they are cancelled
+	// (default 10m). A second stop signal cancels them at once.
+	DrainTimeout Duration `yaml:"drainTimeout"`
 	// BaseURL is the externally visible URL, used for OAuth callbacks.
 	// If empty it is derived from the request (and X-Forwarded-* with
 	// TrustProxy).
@@ -82,6 +90,30 @@ type DatabaseConfig struct {
 	URL string `yaml:"url"`
 	// History is the long-term metric history behind the graphs.
 	History HistoryConfig `yaml:"history"`
+}
+
+// ClusterConfig is how virtdock instances find and talk to each other.
+//
+// Every instance takes requests and reads and writes the same database;
+// the cluster decides which instance polls each node (each node is polled
+// by one), and which one leads: the leader runs the plugins and the
+// housekeeping. A single virtdock needs nothing set here.
+type ClusterConfig struct {
+	// Driver: local (one instance alone), postgres (through the
+	// database, with LISTEN/NOTIFY) or valkey (also Redis). Empty: valkey
+	// when url is a valkey:// or redis:// URL, postgres when the database
+	// is postgres, otherwise local.
+	Driver string `yaml:"driver"`
+	// URL of the valkey server, e.g. valkey://:${VALKEY_PASSWORD}@valkey:6379/0.
+	// For postgres the database URL is used when this is empty.
+	URL string `yaml:"url"`
+	// AdvertiseURL is where the other instances reach this one, e.g.
+	// http://10.0.3.7:8080 (the Helm chart sets the pod's address). Empty:
+	// this host's name and the listen port.
+	AdvertiseURL string `yaml:"advertiseURL"`
+	// TLSSkipVerify accepts any certificate when one instance forwards a
+	// request to another over HTTPS (self-signed certificates).
+	TLSSkipVerify bool `yaml:"tlsSkipVerify"`
 }
 
 // HistoryConfig sets how long metric averages are kept. Recent samples
@@ -296,6 +328,19 @@ func (c *Config) normalize() error {
 	}
 	if c.Database.History.Hours.Duration <= 0 {
 		c.Database.History.Hours.Duration = 400 * 24 * time.Hour
+	}
+	if c.DrainTimeout.Duration <= 0 {
+		c.DrainTimeout.Duration = 10 * time.Minute
+	}
+	switch c.Cluster.Driver {
+	case "", "local", "postgres", "valkey":
+	case "redis":
+		c.Cluster.Driver = "valkey"
+	default:
+		return fmt.Errorf("cluster.driver must be local, postgres or valkey, not %q", c.Cluster.Driver)
+	}
+	if c.Cluster.Driver == "valkey" && c.Cluster.URL == "" {
+		return errors.New("cluster.driver valkey needs cluster.url")
 	}
 	if c.SSH.UseSSHConfig == nil {
 		c.SSH.UseSSHConfig = boolPtr(true)
