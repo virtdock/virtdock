@@ -245,6 +245,10 @@ func TestNodesAndJobsSurviveAnInstance(t *testing.T) {
 	if !one.c.IsLeader() {
 		waitFor(t, "one leads", 5*time.Second, one.c.IsLeader)
 	}
+	// two gives up its nodes before its registration, so one can own
+	// every node while it still counts two as alive. The reaper leaves
+	// the jobs of live instances alone: wait until two is gone.
+	waitFor(t, "one sees two gone", 5*time.Second, func() bool { return !one.c.Alive("two") })
 	one.m.reapOnce() // what the leader's loop does every reapEvery
 	var got Job
 	for _, x := range one.m.Jobs() {
