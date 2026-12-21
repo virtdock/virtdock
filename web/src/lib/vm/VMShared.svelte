@@ -24,8 +24,10 @@
 	// Storage pools mounted on the host (a folder, a disk, an NFS share) can
 	// be shared too: libvirt mounts them at boot, so the VM finds them.
 	let pools = $state<Pool[]>([]);
+	// By ID: node is a new object after every background reload.
+	const nodeId = $derived(node.id);
 	$effect(() => {
-		hostApi.pools(node.id).then(
+		hostApi.pools(nodeId).then(
 			(ps) => (pools = ps.filter((p) => ['dir', 'fs', 'netfs'].includes(p.type) && p.path)),
 			() => (pools = [])
 		);
