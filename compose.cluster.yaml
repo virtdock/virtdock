@@ -1,0 +1,126 @@
+# Several virtdock instances with Docker Compose: three instances sharing a
+# postgres database, behind a load balancer (Caddy). It's the same setup as
+# replicas in Kubernetes, small enough to try on one machine. See
+# docs/cluster.md.
+#
+#   docker compose -f compose.cluster.yaml up -d --build
+#   make compose-cluster-up                 # the same
+#
+# Then open http://127.0.0.1:8080, which is the load balancer. Each instance is
+# also on its own port, 8081 to 8083. GET /api/cluster shows which instance
+# leads and which one polls each node.
+#
+# Try:
+#   docker compose -f compose.cluster.yaml stop virtdock-1   # the others take over
+#   docker compose -f compose.cluster.yaml start virtdock-1
+#   CLUSTER_URL=valkey://valkey:6379/0 docker compose -f compose.cluster.yaml up -d   # messages through valkey
+#
+# The config is deploy/compose/virtdock.yaml, as for compose.yaml: demo nodes
+# and no sign-in, so every port is on 127.0.0.1 only.
+name: virtdock-cluster
+
+x-virtdock: &virtdock
+  image: ghcr.io/virtdock/virtdock:${VIRTDOCK_VERSION:-latest}
+  build:
+    context: .
+    args:
+      VERSION: ${VIRTDOCK_VERSION:-dev}
+  command: ["--config", "/etc/virtdock/virtdock.yaml"]
+  depends_on:
+    postgres:
+      condition: service_healthy
+    valkey:
+      condition: service_healthy
+  volumes:
+    - ./deploy/compose/virtdock.yaml:/etc/virtdock/virtdock.yaml:ro
+    - ./deploy/compose/ssh:/etc/virtdock/ssh:ro
+  # No volume for /data: everything is in postgres, and the instances are
+  # stateless.
+  tmpfs:
+    - /data:uid=65532,gid=65532
+    - /tmp
+  restart: unless-stopped
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+x-env: &env
+  VIRTDOCK_DATABASE_URL: postgres://virtdock:virtdock@postgres:5432/virtdock?sslmode=disable
+  # Empty: messages go through postgres (LISTEN/NOTIFY). A valkey URL
+  # (valkey://valkey:6379/0) sends them through valkey instead.
+  VIRTDOCK_CLUSTER_URL: ${CLUSTER_URL:-}
+  # Short, so stopping a container doesn't wait for long; the default is 10m.
+  VIRTDOCK_DRAIN_TIMEOUT: 2m
+
+services:
+  virtdock-1:
+    <<: *virtdock
+    environment:
+      <<: *env
+      VIRTDOCK_ADVERTISE_URL: http://virtdock-1:8080
+    ports: ["127.0.0.1:8081:8080"]
+  virtdock-2:
+    <<: *virtdock
+    environment:
+      <<: *env
+      VIRTDOCK_ADVERTISE_URL: http://virtdock-2:8080
+    ports: ["127.0.0.1:8082:8080"]
+  virtdock-3:
+    <<: *virtdock
+    environment:
+      <<: *env
+      VIRTDOCK_ADVERTISE_URL: http://virtdock-3:8080
+    ports: ["127.0.0.1:8083:8080"]
+
+  # The load balancer. It sends requests only to instances whose
+  # /api/readyz answers 200, so a stopping instance gets no new ones.
+  lb:
+    image: caddy:2-alpine
+    ports: ["127.0.0.1:8080:8080"]
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    depends_on: [virtdock-1, virtdock-2, virtdock-3]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: virtdock
+      POSTGRES_PASSWORD: virtdock
+      POSTGRES_DB: virtdock
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "virtdock"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      retries: 30
+    restart: unless-stopped
+
+configs:
+  caddyfile:
+    content: |
+      :8080 {
+        reverse_proxy virtdock-1:8080 virtdock-2:8080 virtdock-3:8080 {
+          lb_policy round_robin
+          # Try another instance for a while if one is down.
+          lb_try_duration 5s
+          health_uri /api/readyz
+          health_interval 2s
+          # Server-sent events: pass every write on at once.
+          flush_interval -1
+        }
+      }
+
+volumes:
+  pgdata:

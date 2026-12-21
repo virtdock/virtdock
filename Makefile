@@ -141,7 +141,7 @@ $(WEB_DIR)/node_modules: $(WEB_DIR)/package-lock.json
 	@touch $@
 
 ##@ Containers
-.PHONY: docker compose-up compose-down
+.PHONY: docker compose-up compose-down compose-cluster-up compose-cluster-down
 docker: ## Build the container image $(IMAGE):$(VERSION) for this machine.
 	@printf "$(CYAN)Building $(IMAGE):$(VERSION)...$(RESET)\n"
 	@docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) .
@@ -153,6 +153,13 @@ compose-up: ## Build from this checkout and start the compose demo on http://127
 
 compose-down: ## Stop the compose demo (keeps its data volume).
 	@docker compose down
+
+compose-cluster-up: ## Build and start three instances with postgres, valkey and a load balancer on http://127.0.0.1:8080.
+	@VIRTDOCK_VERSION=dev docker compose -f compose.cluster.yaml up --build --detach
+	@printf "$(GREEN)✓ virtdock is on $(BOLD)http://127.0.0.1:8080$(RESET)$(GREEN) (instances on 8081-8083) -- stop it with make compose-cluster-down$(RESET)\n"
+
+compose-cluster-down: ## Stop the multi-instance compose setup (keeps its postgres volume).
+	@docker compose -f compose.cluster.yaml down
 
 ##@ Code sanity
 .PHONY: fmt fmt-check tidy-check vet lint lint-frontend check-frontend
