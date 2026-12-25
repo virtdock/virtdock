@@ -33,7 +33,12 @@ const (
 	// maxPayload is what fits in a notification (8000 bytes), with room
 	// to spare.
 	maxPayload = 7900
+	// maxMessage bounds a message once unpacked, far above any real one,
+	// so a corrupt or hostile row can't use up the memory.
+	maxMessage = 64 << 20
 )
+
+var errTooBig = fmt.Errorf("message is larger than %d MiB", maxMessage>>20)
 
 // Payload kinds: the first byte of a notification.
 const (
@@ -190,6 +195,9 @@ func (b *Backend) Publish(ctx context.Context, m cluster.Message) error {
 
 func (b *Backend) encode(ctx context.Context, m cluster.Message) (string, error) {
 	raw := cluster.Encode(m)
+	if len(raw) > maxMessage {
+		return "", errTooBig // the receivers would drop it
+	}
 	if len(raw)+1 <= maxPayload && utf8.Valid(raw) && !bytes.ContainsRune(raw, 0) {
 		return string(kindPlain) + string(raw), nil
 	}
@@ -243,9 +251,13 @@ func gunzip(z []byte) (cluster.Message, error) {
 	if err != nil {
 		return cluster.Message{}, err
 	}
-	raw, err := io.ReadAll(zr)
+	// One byte more than allowed tells "too big" from "just fits".
+	raw, err := io.ReadAll(io.LimitReader(zr, maxMessage+1))
 	if err != nil {
 		return cluster.Message{}, err
+	}
+	if len(raw) > maxMessage {
+		return cluster.Message{}, errTooBig
 	}
 	return cluster.Decode(raw)
 }
