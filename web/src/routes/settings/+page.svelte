@@ -97,7 +97,7 @@
 					<button role="radio" aria-checked={theme.scheme === s.id} class="scheme" class:on={theme.scheme === s.id} onclick={() => theme.set(theme.mode, s.id)}>
 						<span class="preview" style="background:{v.bg}">
 							<span class="pv-side" style="background:{v.sidebarBg}"></span>
-							<span class="pv-main">
+							<span class="pv-main" style="background-image:{v.backdrop ?? 'none'}">
 								<span class="pv-card" style="background:{v.surface};border-color:{v.border}">
 									<span class="pv-line" style="background:{v.accent}"></span>
 									<span class="pv-line short" style="background:{v.muted}"></span>

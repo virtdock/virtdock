@@ -87,6 +87,16 @@ body {
 	color: var(--text);
 	-webkit-font-smoothing: antialiased;
 }
+/* The scheme's glow. A fixed layer rather than a fixed background, which
+   iOS Safari doesn't support. */
+body::before {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	background-image: var(--backdrop, none);
+	pointer-events: none;
+}
 
 a {
 	color: var(--accent);

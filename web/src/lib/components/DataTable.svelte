@@ -15,7 +15,8 @@
 </script>
 
 <script lang="ts" generics="T">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
+	import { applyFilters, filterOptions, loadState, saveState, type TableFilter } from '../table';
 	import Icon from './Icon.svelte';
 
 	let {
@@ -24,6 +25,8 @@
 		cell,
 		key,
 		search,
+		filters = [],
+		persist,
 		empty = 'Nothing here yet.',
 		caption,
 		selectable = false,
@@ -36,6 +39,10 @@
 		key: (row: T) => string;
 		/** Enables the filter box; returns the searchable text of a row. */
 		search?: (row: T) => string;
+		/** Drop-down filters shown in the toolbar. */
+		filters?: TableFilter<T>[];
+		/** Remember search, filters and sorting in the browser under this id. */
+		persist?: string;
 		empty?: string;
 		caption?: string;
 		/** Adds a checkbox per row; the keys of checked rows are in `selected`. */
@@ -45,13 +52,24 @@
 		toolbar?: Snippet;
 	} = $props();
 
+	const saved = untrack(() => loadState(persist));
+	let query = $state(saved.query);
+	let sortKey = $state(saved.sortKey);
+	let sortDir = $state(saved.sortDir);
+	let chosen = $state(saved.filters);
 
-	let query = $state('');
-	let sortKey = $state<string | null>(null);
-	let sortDir = $state<1 | -1>(1);
+	$effect(() => {
+		if (persist) saveState(persist, { query, sortKey, sortDir, filters: chosen });
+	});
+
+	const filtering = $derived(!!query.trim() || filters.some((f) => chosen[f.key]));
+	function clearFilters() {
+		query = '';
+		chosen = {};
+	}
 
 	const view = $derived.by(() => {
-		let r = rows;
+		let r = applyFilters(rows, filters, chosen);
 		const q = query.trim().toLowerCase();
 		if (q && search) r = r.filter((x) => search(x).toLowerCase().includes(q));
 		const col = columns.find((c) => c.key === sortKey);
@@ -84,7 +102,11 @@
 
 	function toggleSort(c: Column<T>) {
 		if (!c.sort) return;
-		if (sortKey === c.key) sortDir = sortDir === 1 ? -1 : 1;
+		// Ascending, descending, then back to the table's own order.
+		if (sortKey === c.key && sortDir === -1) {
+			sortKey = null;
+			sortDir = 1;
+		} else if (sortKey === c.key) sortDir = -1;
 		else {
 			sortKey = c.key;
 			sortDir = 1;
@@ -93,14 +115,26 @@
 </script>
 
 <div class="dt">
-	{#if search || toolbar}
+	{#if search || filters.length || toolbar}
 		<div class="toolbar">
 			{#if search}
 				<label class="search">
 					<span class="sr-only">Filter</span>
 					<input class="input" type="search" placeholder="Filter…" bind:value={query} />
 				</label>
-				<span class="muted count">{view.length} of {rows.length}</span>
+			{/if}
+			{#each filters as f (f.key)}
+				<label class="filter" class:on={!!chosen[f.key]}>
+					<span>{f.label}</span>
+					<select class="input" value={chosen[f.key] ?? ''} onchange={(e) => (chosen[f.key] = e.currentTarget.value)}>
+						<option value="">All</option>
+						{#each filterOptions(f, rows, chosen[f.key]) as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
+					</select>
+				</label>
+			{/each}
+			{#if search || filters.length}
+				<span class="muted count" role="status">{view.length} of {rows.length}</span>
+				{#if filtering}<button class="btn sm ghost" onclick={clearFilters}><Icon name="x" size={14} /> Clear filters</button>{/if}
 			{/if}
 			{#if toolbar}<div class="extra">{@render toolbar()}</div>{/if}
 		</div>
@@ -165,7 +199,7 @@
 				</tr>
 			{:else}
 				<tr class="empty-row">
-					<td colspan={columns.length + (selectable ? 1 : 0)}><div class="empty">{query ? 'No matches.' : empty}</div></td>
+					<td colspan={columns.length + (selectable ? 1 : 0)}><div class="empty">{filtering && rows.length ? 'No matches.' : empty}</div></td>
 				</tr>
 			{/each}
 		</tbody>
@@ -179,14 +213,33 @@
 	}
 	.toolbar {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.75rem;
+		gap: 0.6rem 0.75rem;
 		padding: 0.75rem 1rem;
 		border-bottom: 1px solid var(--border);
 	}
 	.search {
-		flex: 1;
+		flex: 1 1 10rem;
 		max-width: 20rem;
+	}
+	.filter {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		font-size: 0.75rem;
+		color: var(--text-muted);
+	}
+	.filter select {
+		width: auto;
+		max-width: 11rem;
+	}
+	.filter.on {
+		color: var(--text);
+	}
+	.filter.on select {
+		border-color: var(--accent);
+		background: color-mix(in oklab, var(--accent) 14%, var(--surface));
 	}
 	.extra {
 		margin-left: auto;
@@ -270,6 +323,19 @@
 
 	/* Stacked "card" layout for narrow containers (phones, narrow cards). */
 	@container (max-width: 640px) {
+		.search {
+			flex-basis: 100%;
+			max-width: none;
+		}
+		.filter {
+			flex: 1 1 40%;
+			display: grid;
+			gap: 0.2rem;
+		}
+		.filter select {
+			width: 100%;
+			max-width: none;
+		}
 		table,
 		tbody,
 		tr,

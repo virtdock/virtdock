@@ -19,12 +19,18 @@ function contrast(a: string, b: string): number {
 const variants = listSchemes().flatMap((s) => (['dark', 'light'] as const).map((m) => [`${s.id}/${m}`, s[m]] as [string, Variant]));
 
 describe('colour schemes', () => {
+	it('have unique ids', () => {
+		const ids = listSchemes().map((s) => s.id);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
 	it('fall back to the first scheme for unknown ids', () => {
 		expect(getScheme('nope').id).toBe(listSchemes()[0].id);
 	});
 
 	it.each(variants)('%s defines every token', (_, v) => {
-		const vars = variantVars(v);
+		const { '--backdrop': backdrop, ...vars } = variantVars(v);
+		expect(backdrop).toMatch(/^(none|radial-gradient\(.+\))$/);
 		expect(Object.keys(vars)).toHaveLength(13);
 		for (const [k, val] of Object.entries(vars)) expect(val, k).toMatch(/^(#[0-9a-f]{6}|rgba?\(.+\))$/i);
 	});
@@ -36,5 +42,9 @@ describe('colour schemes', () => {
 		expect(contrast(v.muted, v.surface)).toBeGreaterThanOrEqual(4.5);
 		expect(contrast(v.sidebarFg, v.sidebarBg)).toBeGreaterThanOrEqual(4.5);
 		expect(contrast(v.accentFg, v.accent)).toBeGreaterThanOrEqual(3);
+		// Links on cards, muted text on the page, section labels in the sidebar.
+		expect(contrast(v.accent, v.surface)).toBeGreaterThanOrEqual(4.5);
+		expect(contrast(v.muted, v.bg)).toBeGreaterThanOrEqual(4.5);
+		expect(contrast(v.sidebarMuted, v.sidebarBg)).toBeGreaterThanOrEqual(4.5);
 	});
 });

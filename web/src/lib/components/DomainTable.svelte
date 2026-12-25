@@ -11,6 +11,8 @@
 	import { bytes, pct } from '../format';
 	import { session } from '../stores/session.svelte';
 	import { attempt } from '../stores/toast.svelte';
+	import type { TableFilter } from '../table';
+	import { isRunning } from '../vm/util';
 	import DataTable, { type Column } from './DataTable.svelte';
 	import Dialog from './Dialog.svelte';
 	import Icon from './Icon.svelte';
@@ -33,6 +35,46 @@
 		{ key: 'mem', label: 'Memory', align: 'right', sort: (r) => r.dom.memoryBytes },
 		{ key: 'actions', label: 'Actions', actions: true }
 	]);
+
+	const stateText: Record<string, string> = { shutoff: 'Shut off', shutdown: 'Shutting down', pmsuspended: 'Suspended' };
+	const GiB = 1024 ** 3;
+	const cpuAtLeast = (n: number) => (r: DomainRow) => r.dom.state === 'running' && r.dom.cpuPercent >= n;
+	const filters: TableFilter<DomainRow>[] = $derived([
+		...(showNode ? [{ key: 'node', label: 'Node', value: (r: DomainRow) => r.node.id, text: (r: DomainRow) => r.node.name }] : []),
+		{ key: 'state', label: 'State', value: (r) => r.dom.state, text: ({ dom: { state: s } }) => stateText[s] ?? s.charAt(0).toUpperCase() + s.slice(1) },
+		{
+			key: 'cpu',
+			label: 'CPU',
+			options: [
+				{ value: 'idle', label: 'Under 10%', test: (r) => r.dom.state === 'running' && r.dom.cpuPercent < 10 },
+				{ value: '10', label: '10% or more', test: cpuAtLeast(10) },
+				{ value: '50', label: '50% or more', test: cpuAtLeast(50) },
+				{ value: '80', label: '80% or more', test: cpuAtLeast(80) }
+			]
+		},
+		{ key: 'vcpus', label: 'vCPUs', value: (r) => String(r.dom.vcpus) },
+		{
+			key: 'mem',
+			label: 'Memory',
+			options: [
+				{ value: 'lt2', label: 'Under 2 GiB', test: (r) => r.dom.memoryBytes < 2 * GiB },
+				{ value: '2-8', label: '2 to 8 GiB', test: (r) => r.dom.memoryBytes >= 2 * GiB && r.dom.memoryBytes <= 8 * GiB },
+				{ value: 'gt8', label: 'Over 8 GiB', test: (r) => r.dom.memoryBytes > 8 * GiB }
+			]
+		},
+		{
+			key: 'flags',
+			label: 'Options',
+			options: [
+				{ value: 'autostart', label: 'Autostart on', test: (r) => r.dom.autostart },
+				{ value: 'manual', label: 'Autostart off', test: (r) => !r.dom.autostart },
+				{ value: 'restart', label: 'Restart needed', test: (r) => !!r.dom.pendingRestart },
+				{ value: 'transient', label: 'Transient', test: (r) => !r.dom.persistent }
+			]
+		}
+	]);
+
+	const vmHref = (r: DomainRow) => `/nodes/${encodeURIComponent(r.node.id)}/vms/${encodeURIComponent(r.dom.name)}`;
 
 	interface Action {
 		id: string;
@@ -96,15 +138,15 @@
 	}
 </script>
 
-<DataTable {rows} {columns} key={(r) => `${r.node.id}/${r.dom.uuid}`} search={(r) => `${r.dom.name} ${r.node.name} ${r.dom.state}`} caption="Virtual machines" empty="No virtual machines.">
+<DataTable {rows} {columns} {filters} persist={showNode ? 'vms' : 'node-vms'} key={(r) => `${r.node.id}/${r.dom.uuid}`} search={(r) => `${r.dom.name} ${r.node.name} ${r.dom.state}`} caption="Virtual machines" empty="No virtual machines.">
 	{#snippet cell(r, c)}
 		{#if c.key === 'name'}
-			<a class="vm-name" href="/nodes/{encodeURIComponent(r.node.id)}/vms/{encodeURIComponent(r.dom.name)}">{r.dom.name}</a>
+			<a class="vm-name" href={vmHref(r)}>{r.dom.name}</a>
 			{#if r.dom.autostart}<span class="badge" title="Starts with the host">autostart</span>{/if}
 			{#if !r.dom.persistent}<span class="badge" title="Disappears when shut off">transient</span>{/if}
 			{#if r.dom.pendingRestart}<span class="badge warn" title="Saved settings differ from the running VM. They take effect after the VM is shut down and started again.">restart needed</span>{/if}
 		{:else if c.key === 'node'}
-			<a href="/nodes/{r.node.id}">{r.node.name}</a>
+			<a class="node" href="/nodes/{r.node.id}">{r.node.name}</a>
 		{:else if c.key === 'state'}
 			<StatusBadge status={r.dom.state} />
 		{:else if c.key === 'cpu'}
@@ -115,6 +157,12 @@
 			<span class="num">{bytes(r.dom.memoryBytes, 0)}</span>
 		{:else if c.key === 'actions'}
 			<div class="acts">
+				{#if session.can('operator') && isRunning(r.dom.state)}
+					<a class="btn sm" href="{vmHref(r)}?tab=console" title="Console" aria-label="Console: {r.dom.name}">
+						<Icon name="monitor" size={15} />
+						<span class="act-label">Console</span>
+					</a>
+				{/if}
 				{#each session.can('operator') ? actionsFor(r.dom) : [] as a (a.id)}
 					<button
 						class="btn sm"
@@ -152,8 +200,12 @@
 	.num {
 		font-variant-numeric: tabular-nums;
 	}
+	.node {
+		white-space: nowrap;
+	}
 	.acts {
 		display: inline-flex;
+		min-width: 6.5rem; /* at least three buttons per line */
 		flex-wrap: wrap;
 		gap: 0.3rem;
 		justify-content: flex-end;
